@@ -26,8 +26,7 @@ public enum DevCacheRecognizer {
         }
         simple("npm", "npm cache", h + "/.npm/_cacache", tool: "npm", argv: ["npm", "cache", "clean", "--force"],
                reason: L("npm 下载缓存，需要时会重新下载", "npm download cache, re-downloaded on demand"), preselect: true)
-        simple("bun", "bun cache", h + "/.bun/install/cache", tool: "bun", argv: ["bun", "pm", "cache", "rm"],
-               reason: L("bun 下载缓存", "bun download cache"), preselect: true)
+        if let t = bun(ctx) { things.append(t) }
         simple("yarn", "Yarn cache", h + "/Library/Caches/Yarn", tool: "yarn", argv: ["yarn", "cache", "clean"],
                reason: L("Yarn 下载缓存", "Yarn download cache"), preselect: true)
         simple("pip", "pip cache", h + "/Library/Caches/pip", tool: nil, argv: nil,
@@ -59,6 +58,147 @@ public enum DevCacheRecognizer {
         if let t = derivedData(ctx) { things.append(t) }
         if let t = docker(ctx) { things.append(t) }
         return things
+    }
+
+    // MARK: bun
+
+    /// A project of ours for `bun pm cache rm` to run in: bun's `pm` commands look for a
+    /// package.json above the working directory, and an app opened from Finder works in
+    /// "/", where there is none (`-g` and `--cwd` only move the search to
+    /// `~/.bun/install/global`). It lives in the app's own folder, so nothing of the
+    /// person's decides which cache the command clears.
+    ///
+    /// Its manifest must be readable before bun is asked anything: a directory alone is not
+    /// a project, and bun would fail on it the same way it fails in "/".
+    static func bunProject() -> String? {
+        let dir = AppPaths.supportDir.appendingPathComponent("bun", isDirectory: true)
+        let manifest = dir.appendingPathComponent("package.json")
+        let fm = FileManager.default
+        do {
+            try AppPaths.ensure()
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: manifest.path) {
+                try Data(#"{"private":true}"#.utf8).write(to: manifest, options: .atomic)
+            }
+        } catch {
+            return nil
+        }
+        guard let text = try? String(contentsOf: manifest, encoding: .utf8),
+              (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil else { return nil }
+        return dir.path
+    }
+
+    /// Where bun says its cache is, asked from our project. `bun pm cache rm` clears this
+    /// folder, whatever $BUN_INSTALL, $XDG_CACHE_HOME or a bunfig.toml say, so it also
+    /// answers whether the command would clear the folder the item lists.
+    public static func bunCacheDir(project: String, env: [String: String] = [:]) -> String? {
+        let r = Shell.run(["bun", "pm", "cache"], cwd: project, timeout: 10, env: env)
+        guard r.ok else { return nil }
+        let p = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return p.isEmpty ? nil : p
+    }
+
+    static func samePath(_ a: String, _ b: String) -> Bool {
+        URL(fileURLWithPath: a).resolvingSymlinksInPath().path == URL(fileURLWithPath: b).resolvingSymlinksInPath().path
+    }
+
+    /// Newest change anywhere in the cache, from the index. A deep file rewritten this
+    /// morning leaves the cache root's own mtime days old, so the root alone says nothing.
+    /// Only mtime is used: ctime changes whenever an attribute is touched (even by ageing a
+    /// fixture), so it cannot say whether somebody was working in the cache.
+    static func bunCacheChanged(_ node: NodeID, in tree: ScanTree) -> Date? {
+        tree.newest(node)
+    }
+
+    static func bun(_ ctx: RecognizeContext, installed: Bool? = nil, project: String? = nil,
+                    cacheDir: (String) -> String? = { DevCacheRecognizer.bunCacheDir(project: $0) },
+                    running: (() -> [Guards.Program]?)? = nil) -> Thing? {
+        let path = ctx.home + "/.bun/install/cache"
+        guard !ctx.isOffLimits(path) else { return nil }
+        guard let node = ctx.tree.find(path), ctx.tree.isDir(node) else { return nil }
+        let bytes = ctx.tree.size(node)
+        guard bytes >= 50_000_000 else { return nil }
+        let hasBun = installed ?? (Shell.which("bun") != nil)
+        let restore = L("下次 bun install 时会重新下载", "downloaded again on the next bun install")
+        let title = L("bun 缓存", "bun cache")
+        let projectDir = hasBun ? (project ?? bunProject()) : nil
+        // A project without a readable manifest is not one: bun would fail on it exactly as
+        // it fails in "/", so treat it as unknown and guide instead.
+        let usableProject = projectDir.flatMap { dir in
+            FileManager.default.isReadableFile(atPath: dir + "/package.json") ? dir : nil
+        }
+        let resolved = usableProject.flatMap(cacheDir)
+        var warnings: [String] = []
+        var item: ReclaimItem
+        if !hasBun {
+            // Nothing to run: the folder is what `cache rm` would have deleted.
+            item = ReclaimItem(id: "cache:bun", label: L("bun 下载缓存", "bun download cache"), path: path,
+                               bytes: bytes, tier: .regenerable, action: .delete(path: path), restore: restore,
+                               reason: L("bun 没装，缓存是下载过的包，需要时会重新下载",
+                                         "bun is not installed; the folders hold downloaded packages, fetched again when needed"),
+                               preselected: false,
+                               target: .bunCacheDelete(path: path, real: CommandTarget.canonical(path),
+                                                       folder: FolderID.of(path)))
+        } else if let projectDir, let resolved, samePath(resolved, path) {
+            // Run from a project of ours, so bun never looks at one of the person's; and
+            // only when bun resolves the same folder this item lists. The executor asks
+            // again right before running it, in case the answer moved since.
+            item = ReclaimItem(id: "cache:bun", label: L("bun 下载缓存", "bun download cache"), path: path,
+                               bytes: bytes, tier: .regenerable,
+                               action: .command(argv: ["bun", "pm", "cache", "rm"], cwd: projectDir), restore: restore,
+                               reason: L("bun 下载缓存，需要时会重新下载", "bun download cache, re-downloaded on demand"),
+                               preselected: false,
+                               target: .bunCache(project: projectDir, path: path,
+                                                 real: CommandTarget.canonical(resolved),
+                                                 folder: FolderID.of(path)))
+        } else {
+            // bun's cache resolves somewhere else: the command would clear that folder, not
+            // the one listed, so only say how to do it by hand. Never ticked: it does nothing.
+            let where_ = resolved.map(Fmt.home)
+                ?? L("别的位置（没查到）", "somewhere else (couldn't ask)")
+            item = ReclaimItem(id: "cache:bun", label: L("bun 下载缓存", "bun download cache"), path: path,
+                               bytes: bytes, tier: .guide, action: .none,
+                               reason: L("bun 说缓存现在在 \(where_)，不是这里，App 不去猜。确认后在一个项目目录里运行 `bun pm cache rm`",
+                                         "bun says its cache is \(where_), not here, and the app won't guess. Run `bun pm cache rm` inside a project")
+                               + L("；bun 没装的话，直接删掉这个文件夹也可以", "; with bun gone, deleting this folder is fine too"),
+                               preselected: false)
+        }
+        // Hard links to projects (bun links cached files into node_modules) free data only
+        // when those go too: count what is not shared as the estimate. The scan cannot say
+        // who holds the other side, so say it is a lower bound rather than a promise.
+        let own = ctx.tree.node(node).pointee.t_alloc
+        if own < bytes {
+            item.estimate = own
+            item.estimateIsLowerBound = true
+            warnings.append(L("这是保守下界：其中 \(Fmt.bytes(bytes - own)) 与别处共享（硬链接或克隆），扫描看不出另一份引用在哪、会不会一起删，这部分能否腾出不确认",
+                              "a conservative lower bound: \(Fmt.bytes(bytes - own)) is shared with something else (hard links or clones); the scan can't tell where the other reference is or whether it goes too, so this part may not come back"))
+        }
+        // Fresh or busy caches are what people are still using; the executor skips a running
+        // user, but the item must not be in the default plan either. A guiding item is never
+        // ticked, and neither is one whose running processes can't be listed.
+        let changed = bunCacheChanged(node, in: ctx.tree)
+        // Tick only on evidence: a known change time, older than the quiet period, somewhere
+        // in the cache, and no program using it. Anything unknown stays unticked.
+        let programs = running?() ?? (running == nil ? Guards.runningPrograms() : nil)
+        if item.tier == .guide {
+            // Nothing to run: no default plan would do anything with it.
+        } else if let changed, ctx.now.timeIntervalSince(changed) < Guards.quietPeriod {
+            warnings.append(Guards.recentNote(changed: changed))
+        } else if let programs {
+            let real = CommandTarget.canonical(path)
+            if let p = Guards.program(using: path, in: programs)
+                ?? (real != path ? Guards.program(using: real, in: programs) : nil) {
+                warnings.append(L("\(p.summary)（PID \(p.pid)）正在用", "in use by \(p.summary) (PID \(p.pid))"))
+            } else if changed == nil {
+                warnings.append(L("没有修改时间的证据，先不勾", "no evidence of when it last changed, so it stays unticked"))
+            } else {
+                item.preselected = true
+            }
+        } else {
+            warnings.append(L("没法确认有没有程序在用，先不勾", "can't tell whether a program is using it, so it stays unticked"))
+        }
+        item.warnings = warnings
+        return Thing(id: "cache:bun", kind: .devCache, title: title, path: path, bytes: bytes, items: [item])
     }
 
     // MARK: uv

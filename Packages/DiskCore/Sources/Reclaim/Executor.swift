@@ -36,6 +36,17 @@ public final class Executor {
     let elevate: ((String) -> String?)?
     /// Where the person's launchd agents are kept: theirs, and the ones for every user.
     let agentFolders: [String]
+    /// Environment for `.command` actions and for asking a tool where its cache is now.
+    /// Empty inherits the app's own, which is what it identified with.
+    let commandEnv: [String: String]
+    /// Asks a tool where it would clean from a project. Tests inject a fixture tool so a
+    /// broken guard cannot reach the host's cache.
+    let commandResolver: (String, [String: String]) -> String?
+    /// Whether a tool can be run now. A plan that deletes a cache because its tool was
+    /// missing must not run once the tool is there. Tests inject the answer.
+    let toolInstalled: (String) -> Bool
+    /// Runs a `.command`. Tests inject a recorder and assert it is never called.
+    let commandRunner: ([String], String?, [String: String], @escaping () -> Bool) -> ShellResult
     /// Apps of the current item that only the helper can move: something of theirs runs as root.
     private var rootOnly: Set<String> = []
     /// Things worth keeping in the journal about the current item, whatever its outcome.
@@ -54,8 +65,20 @@ public final class Executor {
                 isCancelled: @escaping () -> Bool = { false },
                 elevate: ((String) -> String?)? = nil,
                 confirmForceQuit: ConfirmForceQuit? = nil,
-                agentFolders: [String] = [NSHomeDirectory() + "/Library/LaunchAgents", "/Library/LaunchAgents"]) {
+                agentFolders: [String] = [NSHomeDirectory() + "/Library/LaunchAgents", "/Library/LaunchAgents"],
+                commandEnv: [String: String] = [:],
+                commandResolver: ((String, [String: String]) -> String?)? = nil,
+                commandRunner: (([String], String?, [String: String], @escaping () -> Bool) -> ShellResult)? = nil,
+                toolInstalled: ((String) -> Bool)? = nil) {
         self.store = store
+        self.toolInstalled = toolInstalled ?? { Shell.which($0) != nil }
+        self.commandEnv = commandEnv
+        self.commandResolver = commandResolver ?? { project, env in
+            DevCacheRecognizer.bunCacheDir(project: project, env: env)
+        }
+        self.commandRunner = commandRunner ?? { argv, cwd, env, cancel in
+            Shell.run(argv, cwd: cwd, timeout: 3600, stream: true, env: env, isCancelled: cancel)
+        }
         self.agentFolders = agentFolders
         self.log = log
         self.note = note
@@ -83,6 +106,16 @@ public final class Executor {
         case .command(let argv, _): return [argv]
         case .compound(let acts): return acts.flatMap(commands)
         default: return []
+        }
+    }
+
+    /// bun's cache cleanup command. It only runs with a `target` that records the folder
+    /// verified at planning time, because bun decides that folder from the environment.
+    static func bunCleanup(_ a: ReclaimAction) -> Bool {
+        commands(a).contains { argv in
+            guard let first = argv.first else { return false }
+            return (first as NSString).lastPathComponent == "bun"
+                && Array(argv.dropFirst().prefix(3)) == ["pm", "cache", "rm"]
         }
     }
 
@@ -190,6 +223,14 @@ public final class Executor {
                 return finish(item, .skipped, 0, "\(Fmt.home(db)): \(why)", before: 0, after: 0)
             }
         }
+        // Plans saved before `target` existed still carry bun's cleanup command with no
+        // record of the folder it verified: run a fresh scan instead of guessing.
+        if item.target == nil, item.id == "cache:bun" || Self.bunCleanup(item.action) {
+            return finish(item, .skipped, 0,
+                          L("这份列表是旧版本生成的，没法再确认 bun 会清哪个目录，重新扫描后再清理",
+                            "this list predates the check for where bun clears; scan again before cleaning"),
+                          before: 0, after: 0)
+        }
         guard var programs = acts ? Guards.runningPrograms() : [] else {
             return finish(item, .skipped, 0, L("没法确认有没有程序在用", "Can't tell whether a program is using it"), before: 0, after: 0)
         }
@@ -235,6 +276,28 @@ public final class Executor {
             if let p = Self.busy(argv, programs: programs) {
                 throw InUse(program: p, reason: L("\(p.summary)（PID \(p.pid)）还在运行，\(argv[0]) 要等它退出才能清缓存",
                                                   "\(p.summary) (PID \(p.pid)) is still running; \(argv[0]) can't clean its cache until it exits"))
+            }
+        }
+        // A command that clears a folder the tool locates: ask the tool again now, and run the
+        // same guards on the folder it names, not only on the one the plan was built from.
+        if let target = item.target {
+            if let why = target.mismatch(env: commandEnv, resolver: commandResolver, installed: toolInstalled) {
+                return finish(item, .skipped, 0, why, before: 0, after: 0)
+            }
+            if let why = check(target.path) {
+                return finish(item, .skipped, 0, "\(Fmt.home(target.path)): \(why)", before: 0, after: 0)
+            }
+            // The verified folder may be reached through a path with an alias in it: run the
+            // guards on the canonical directory too, and look for a program using it there.
+            let real = CommandTarget.canonical(target.path)
+            if real != target.path, let why = check(real) {
+                return finish(item, .skipped, 0, "\(Fmt.home(real)): \(why)", before: 0, after: 0)
+            }
+            let user = Guards.program(using: target.path, in: programs)
+                ?? (real != target.path ? Guards.program(using: real, in: programs) : nil)
+            if let p = user {
+                throw InUse(program: p, reason: L("\(Fmt.home(target.path)): \(p.summary)（PID \(p.pid)）正在用",
+                                                  "\(Fmt.home(target.path)): in use by \(p.summary) (PID \(p.pid))"))
             }
         }
         if let app = stopping {
@@ -350,8 +413,9 @@ public final class Executor {
         case .command(let argv, let cwd):
             log("  $ " + argv.joined(separator: " "))
             // If a uv starts after the check above, give up on its lock in 30 s rather than 5 minutes.
-            let env = Self.lockingTools.contains((argv[0] as NSString).lastPathComponent) ? ["UV_LOCK_TIMEOUT": "30"] : [:]
-            let r = Shell.run(argv, cwd: cwd, timeout: 3600, stream: true, env: env, isCancelled: isCancelled)
+            var env = commandEnv
+            if Self.lockingTools.contains((argv[0] as NSString).lastPathComponent) { env["UV_LOCK_TIMEOUT"] = "30" }
+            let r = commandRunner(argv, cwd, env, isCancelled)
             if !r.ok, isCancelled() { return halt() }
             return r.ok ? nil : "exit \(r.status): \(r.stderr.suffix(400).trimmingCharacters(in: .whitespacesAndNewlines))"
         case .erase(let db, let sql):

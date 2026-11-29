@@ -349,6 +349,572 @@ final class Fixture {
         #expect(DevCacheRecognizer.npx(context(tree), base: f.path("npx")) == nil)
     }
 
+    // MARK: bun cache
+
+    /// `env -i` with only what bun needs: the tests below must not inherit the machine's
+    /// HOME, $BUN_INSTALL or bunfig, or a bug here could clear a real cache.
+    /// A stand-in for the tool: answers where it would clean, records every command, and
+    /// never touches the host's cache.
+    final class FakeTool: @unchecked Sendable {
+        var target: String?
+        var calls: [[String]] = []
+        func resolver(_ project: String, _ env: [String: String]) -> String? { target }
+        func runner(_ argv: [String], _ cwd: String?, _ env: [String: String],
+                    _ cancel: () -> Bool) -> ShellResult {
+            calls.append(argv)
+            return ShellResult(status: 0, stdout: "", stderr: "")
+        }
+    }
+
+    static func bunEnv(_ home: String, _ bun: String, _ extra: [String: String] = [:]) -> [String] {
+        var e = ["HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin:" + ((bun as NSString).deletingLastPathComponent)]
+        for (k, v) in extra.sorted(by: { $0.key < $1.key }) { e.append("\(k)=\(v)") }
+        return e
+    }
+
+    /// The app is opened from Finder, so its working directory is "/", where bun's
+    /// `pm cache rm` finds no package.json. It runs from a project of ours instead, and the
+    /// item tells the executor which folder that command must still clear.
+    @Test func bunCacheRunsItsOwnCommandInOurProject() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let t = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                    cacheDir: { _ in f.path(".bun/install/cache") },
+                                                    running: { [] }))
+        #expect(t.id == "cache:bun")
+        #expect(t.items.count == 1)
+        let item = t.items[0]
+        #expect(item.action == .command(argv: ["bun", "pm", "cache", "rm"], cwd: f.path("project")))
+        #expect(item.target == .bunCache(project: f.path("project"), path: f.path(".bun/install/cache"),
+                                         real: CommandTarget.canonical(f.path(".bun/install/cache")),
+                                         folder: FolderID.of(f.path(".bun/install/cache"))))
+        #expect(item.tier == .regenerable)
+        #expect(item.restore != nil)
+        #expect(item.preselected)
+    }
+
+    /// The cache was written just now: Clean Up would skip it, so it is not in the default
+    /// plan and says why.
+    @Test func bunCacheIsNotPreselectedWhileFresh() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                       cacheDir: { _ in f.path(".bun/install/cache") },
+                                                       running: { [] })?.items[0])
+        #expect(!item.preselected)
+        #expect(!item.warnings.isEmpty)
+    }
+
+    /// The root's own timestamp can be old while a package deep inside was rewritten today:
+    /// the newest node in the cache decides, not the root alone.
+    @Test func bunCacheIsNotPreselectedWhenOnlyADeepFileIsNew() throws {
+        let f = try Fixture()
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        try f.file(".bun/install/cache/pkg/a.tgz", mb: 60)
+        f.age(days: 30)
+        try f.file(".bun/install/cache/pkg/a.tgz", mb: 60)   // rewritten now, root untouched
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                       cacheDir: { _ in f.path(".bun/install/cache") },
+                                                       running: { [] })?.items[0])
+        #expect(!item.preselected)
+        #expect(!item.warnings.isEmpty)
+    }
+
+    /// A guiding item does nothing by itself, so it is never ticked, however old the cache is.
+    @Test func bunCacheGuideIsNeverPreselected() throws {
+        let f = try Fixture()
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        f.age(days: 30)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                       cacheDir: { _ in f.path("elsewhere") },
+                                                       running: { [] })?.items[0])
+        #expect(item.tier == .guide)
+        #expect(item.action == .none)
+        #expect(!item.preselected)
+    }
+
+    /// The project has no manifest, so bun can't be asked anything: guide, never tick.
+    @Test func bunCacheGuidesWithoutAUsableProject() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        try f.file("project/README.txt", text: "no package.json")
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                       cacheDir: { _ in f.path(".bun/install/cache") })?.items[0])
+        #expect(item.tier == .guide)
+        #expect(!item.preselected)
+    }
+
+    /// Can't list running programs: don't guess, leave it unticked and say why.
+    @Test func bunCacheIsNotPreselectedWhenRunningProgramsAreUnknown() throws {
+        let f = try Fixture()
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                       cacheDir: { _ in f.path(".bun/install/cache") },
+                                                       running: { nil })?.items[0])
+        #expect(!item.preselected)
+        #expect(item.warnings.contains { $0.contains("没法确认") || $0.contains("can't tell") })
+    }
+
+    /// A program running from the cache is using it: not in the default plan either.
+    @Test func bunCacheIsNotPreselectedWhileInUse() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        let server = try f.runningProgram(using: ".bun/install/cache/in-use.js")
+        defer { server.terminate() }
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: false)?.items[0])
+        #expect(!item.preselected)
+        #expect(item.warnings.contains { $0.contains("PID") || $0.contains(String(server.processIdentifier)) })
+    }
+
+    /// Nothing to run: the folder is deleted, as the command would have.
+    @Test func bunCacheIsDeletedWhenBunIsMissing() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        #expect(item.action == .delete(path: f.path(".bun/install/cache")))
+        #expect(item.target == .bunCacheDelete(path: f.path(".bun/install/cache"),
+                                              real: CommandTarget.canonical(f.path(".bun/install/cache")),
+                                              folder: FolderID.of(f.path(".bun/install/cache"))))
+        #expect(item.preselected)
+    }
+
+    /// bun links cached files into projects: deleting the cache frees only the part no
+    /// project still holds, and the item says its estimate is a conservative lower bound.
+    @Test func bunCacheEstimateExcludesSharedData() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/shared.bin", mb: 120)
+        try f.hardlink(".bun/install/cache/shared.bin", "project/node_modules/shared.bin")
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(),
+                                 now: Date().addingTimeInterval(30 * 86400), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: false)?.items[0])
+        #expect(item.estimate < item.bytes)
+        #expect(item.estimateIsLowerBound)
+        #expect(item.warnings.contains { $0.contains("下界") || $0.contains("lower bound") })
+    }
+
+    /// A folder the recognizer must not read (privacy): not listed at all.
+    @Test func bunCacheOffLimitsIsSkipped() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/some-package-1.0.0.tgz", mb: 60)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.root)
+        c.allowAnyPath = true
+        c.offLimits = [f.path(".bun")]
+        #expect(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                      cacheDir: { _ in f.path(".bun/install/cache") }) == nil)
+    }
+
+    /// The command's target is the cache bun resolves from its environment: run from a
+    /// project of ours, with an empty environment and an isolated home, it clears exactly
+    /// that one and leaves another cache alone. bun is asked first, and the test aborts if
+    /// the answer is not the fixture folder: checking after `rm` would be too late.
+    @Test(.enabled(if: Shell.which("bun") != nil, "bun is not installed"))
+    func bunCacheRmClearsOnlyTheListedCache() throws {
+        let bun = try #require(Shell.which("bun"))
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/some-package-1.0.0.tgz", mb: 1)
+        try f.file("other/.bun/install/cache/keep.tgz", mb: 1)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        let listed = f.path("home/.bun/install/cache")
+        let env = ["/usr/bin/env", "-i"] + Self.bunEnv(f.path("home"), bun)
+        let ask = Shell.run(env + [bun, "pm", "cache"], cwd: f.path("project"))
+        let resolved = try #require(ask.ok ? ask.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                                    "bun pm cache: \(ask.stderr)")
+        // Abort before `rm` unless bun names exactly the fixture folder we intend to clear.
+        try #require(DevCacheRecognizer.samePath(resolved, listed),
+                     "bun resolves \(resolved), expected \(listed)")
+        let r = Shell.run(env + [bun, "pm", "cache", "rm"], cwd: f.path("project"))
+        #expect(r.ok, "bun pm cache rm: \(r.stderr)")
+        #expect(!FileManager.default.fileExists(atPath: f.path("home/.bun/install/cache/some-package-1.0.0.tgz")))
+        #expect(FileManager.default.fileExists(atPath: f.path("other/.bun/install/cache/keep.tgz")))
+    }
+
+    /// $BUN_INSTALL sends the same command to `$BUN_INSTALL/install/cache`, not the folder
+    /// the item lists: that is why the recognizer guides instead of running it there.
+    @Test(.enabled(if: Shell.which("bun") != nil, "bun is not installed"))
+    func bunCacheRmFollowsCustomBunInstall() throws {
+        let bun = try #require(Shell.which("bun"))
+        let f = try Fixture()
+        try f.file("listed/.bun/install/cache/listed.tgz", mb: 1)
+        try f.file("custom/install/cache/elsewhere.tgz", mb: 1)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        let env = ["/usr/bin/env", "-i"] + Self.bunEnv(f.path("listed"), bun, ["BUN_INSTALL": f.path("custom")])
+        let ask = Shell.run(env + [bun, "pm", "cache"], cwd: f.path("project"))
+        let resolved = try #require(ask.ok ? ask.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                                    "bun pm cache: \(ask.stderr)")
+        // Not just "anything but the default": it has to be exactly this fixture's cache.
+        let expected = f.path("custom/install/cache")
+        try #require(DevCacheRecognizer.samePath(resolved, expected),
+                     "bun resolves \(resolved), expected \(expected)")
+        let r = Shell.run(env + [bun, "pm", "cache", "rm"], cwd: f.path("project"))
+        #expect(r.ok, "bun pm cache rm: \(r.stderr)")
+        #expect(!FileManager.default.fileExists(atPath: f.path("custom/install/cache/elsewhere.tgz")))
+        #expect(FileManager.default.fileExists(atPath: f.path("listed/.bun/install/cache/listed.tgz")))
+    }
+
+    /// bun's own answer decides whether `cache rm` clears the folder the item lists: the
+    /// default resolves to it, $BUN_INSTALL resolves to another one.
+    @Test(.enabled(if: Shell.which("bun") != nil, "bun is not installed"))
+    func bunCacheDirIsWhatBunSays() throws {
+        let bun = try #require(Shell.which("bun"))
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/p.tgz", mb: 1)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        let listed = f.path("home/.bun/install/cache")
+        let base = ["/usr/bin/env", "-i"] + Self.bunEnv(f.path("home"), bun)
+        let ask = Shell.run(base + [bun, "pm", "cache"], cwd: f.path("project"))
+        let resolved = try #require(ask.ok ? ask.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                                    "bun pm cache: \(ask.stderr)")
+        // The default has to be exactly the fixture folder, not merely "some path".
+        try #require(DevCacheRecognizer.samePath(resolved, listed),
+                     "bun resolves \(resolved), expected \(listed)")
+        let again = Shell.run(base + ["BUN_INSTALL=" + f.path("custom"), bun, "pm", "cache"],
+                              cwd: f.path("project"))
+        let custom = try #require(again.ok ? again.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                                  "bun pm cache: \(again.stderr)")
+        #expect(!DevCacheRecognizer.samePath(custom, listed))
+    }
+
+    /// The plan says one folder; the person changes $BUN_INSTALL before it runs. The
+    /// executor asks bun again — from a fixture HOME so no host bunfig can take part — sees
+    /// another folder, and leaves both caches alone.
+    @Test func executorSkipsWhenBunCacheMovedAfterPlanning() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        try f.file("elsewhere/install/cache/other.tgz", mb: 1)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                          cacheDir: { _ in f.path("home/.bun/install/cache") },
+                                                          running: { [] })?.items[0])
+        #expect(planned.action == .command(argv: ["bun", "pm", "cache", "rm"], cwd: f.path("project")))
+        let tool = FakeTool()
+        tool.target = f.path("elsewhere/install/cache")
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner)
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        // It skipped because the target moved, not because the query failed.
+        #expect(out[0].message.contains("elsewhere"))
+        // And the cleanup command never ran.
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: f.path("home/.bun/install/cache/listed.tgz")))
+        #expect(FileManager.default.fileExists(atPath: f.path("elsewhere/install/cache/other.tgz")))
+    }
+
+    /// A report written before the target field existed carries bun's command with no record
+    /// of the verified folder: it must not run after an upgrade.
+    @Test func executorSkipsOldBunPlanWithoutATarget() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/listed.tgz", mb: 60)
+        let old = ReclaimItem(id: "cache:bun", label: "bun download cache", path: f.path(".bun/install/cache"),
+                              bytes: 60 << 20, tier: .regenerable,
+                              action: .command(argv: ["bun", "pm", "cache", "rm"], cwd: nil),
+                              reason: "an old report", preselected: true)
+        #expect(old.target == nil)
+        // Round-trip through JSON: an old report had no target key at all.
+        let data = try JSONEncoder().encode(old)
+        let stale = try JSONDecoder().decode(ReclaimItem.self, from: data)
+        #expect(stale.target == nil)
+        // A fixture tool, so a broken guard cannot launch bun against the host cache.
+        let tool = FakeTool()
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner)
+        let out = ex.run([stale])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(out[0].message.contains("旧版本") || out[0].message.contains("predates"))
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: f.path(".bun/install/cache/listed.tgz")))
+    }
+
+    /// The parent of the cache is turned into a symlink after the preview. The canonical
+    /// folder the plan verified no longer matches, so the command is not run there and both
+    /// caches keep their marker.
+    @Test func executorSkipsWhenTheCacheParentBecameASymlink() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        try f.file("other/install/cache/keep.tgz", mb: 1)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                          cacheDir: { _ in f.path("home/.bun/install/cache") },
+                                                          running: { [] })?.items[0])
+        // Redirect the parent (`install`), not the cache folder itself.
+        let moved = f.path("home/.bun/install-real")
+        try FileManager.default.moveItem(atPath: f.path("home/.bun/install"), toPath: moved)
+        try FileManager.default.createSymbolicLink(atPath: f.path("home/.bun/install"),
+                                                   withDestinationPath: moved)
+        let tool = FakeTool()
+        tool.target = f.path("home/.bun/install/cache")   // the tool still names the same spelling
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner)
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        // The reason names the mismatch and says nothing was removed.
+        #expect(out[0].message.contains("没有清理") || out[0].message.contains("nothing was removed"))
+        #expect(out[0].message.contains("install"))
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: moved + "/cache/listed.tgz"))
+        #expect(FileManager.default.fileExists(atPath: f.path("other/install/cache/keep.tgz")))
+    }
+
+    /// With no bun the folder is deleted, and that fallback carries the same protection: a
+    /// parent redirected after the preview stops the delete, and the data survives.
+    @Test func executorSkipsDeleteWhenTheCacheParentMoved() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        #expect(planned.action == .delete(path: f.path("home/.bun/install/cache")))
+        let moved = f.path("home/.bun/install-real")
+        try FileManager.default.moveItem(atPath: f.path("home/.bun/install"), toPath: moved)
+        try FileManager.default.createSymbolicLink(atPath: f.path("home/.bun/install"),
+                                                   withDestinationPath: moved)
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [], toolInstalled: { _ in false })
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(out[0].message.contains("改到别处") || out[0].message.contains("moved"))
+        #expect(FileManager.default.fileExists(atPath: moved + "/cache/listed.tgz"))
+    }
+
+    /// The folder is replaced by a regular file after the preview. The command must not be
+    /// handed to bun, and the file stays.
+    @Test func executorSkipsWhenTheCacheBecameAPlainFile() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        let cache = f.path("home/.bun/install/cache")
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                          cacheDir: { _ in cache },
+                                                          running: { [] })?.items[0])
+        // Same path, now a regular file.
+        try FileManager.default.removeItem(atPath: cache)
+        try Data("not a cache".utf8).write(to: URL(fileURLWithPath: cache))
+        let tool = FakeTool()
+        tool.target = cache
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner)
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: cache))
+    }
+
+    /// Another folder is put at the cache's path after the preview: same spelling, same real
+    /// path, different directory. bun is never asked to clear it, and its marker survives.
+    @Test func executorSkipsWhenTheCacheFolderWasReplaced() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        let cache = f.path("home/.bun/install/cache")
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                          cacheDir: { _ in cache },
+                                                          running: { [] })?.items[0])
+        try FileManager.default.moveItem(atPath: cache, toPath: f.path("home/.bun/install/cache-old"))
+        try f.file("home/.bun/install/cache/marker.txt", text: "not in the preview")
+        let tool = FakeTool()
+        tool.target = cache
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner)
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(out[0].message.contains("另一个目录") || out[0].message.contains("another folder"))
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: cache + "/marker.txt"))
+    }
+
+    /// The no-bun delete has the same protection: a different folder at the same path is
+    /// left alone with its marker.
+    @Test func executorSkipsDeleteWhenTheCacheFolderWasReplaced() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        let cache = f.path("home/.bun/install/cache")
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        try FileManager.default.moveItem(atPath: cache, toPath: f.path("home/.bun/install/cache-old"))
+        try f.file("home/.bun/install/cache/marker.txt", text: "not in the preview")
+        let tool = FakeTool()
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner,
+                          toolInstalled: { _ in false })
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(out[0].message.contains("另一个目录") || out[0].message.contains("another folder"))
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: cache + "/marker.txt"))
+    }
+
+    /// The plan deletes the folder because bun was missing; by the time it runs bun is
+    /// there (installed since, or the CLI sees another PATH than the app did). Nothing is
+    /// deleted: a fresh scan should pick bun's own command.
+    @Test func executorSkipsDeleteOnceBunIsAvailable() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let planned = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        let tool = FakeTool()
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner,
+                          toolInstalled: { $0 == "bun" })
+        let out = ex.run([planned])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(out[0].message.contains("重新扫描") || out[0].message.contains("scan again"))
+        #expect(tool.calls.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: f.path("home/.bun/install/cache/listed.tgz")))
+    }
+
+    /// The guards must not block everything: with nothing changed since the preview, the
+    /// command runs once and the no-bun delete removes the folder.
+    @Test func executorRunsBunCleanupWhenNothingChanged() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 60)
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        let cache = f.path("home/.bun/install/cache")
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.path("home"))
+        c.allowAnyPath = true
+        let command = try #require(DevCacheRecognizer.bun(c, installed: true, project: f.path("project"),
+                                                          cacheDir: { _ in cache },
+                                                          running: { [] })?.items[0])
+        let tool = FakeTool()
+        tool.target = cache
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [],
+                          commandResolver: tool.resolver, commandRunner: tool.runner)
+        let ran = ex.run([command])
+        #expect(ran.count == 1)
+        #expect(ran[0].status != .skipped, "\(ran[0].message)")
+        #expect(tool.calls == [["bun", "pm", "cache", "rm"]])
+
+        let delete = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        let ex2 = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                           confirmForceQuit: nil, agentFolders: [], toolInstalled: { _ in false })
+        let out = ex2.run([delete])
+        #expect(out.count == 1)
+        #expect(out[0].status != .skipped, "\(out[0].message)")
+        #expect(!FileManager.default.fileExists(atPath: f.path("home/.bun/install/cache/listed.tgz")))
+    }
+
+    /// A target recorded before the folder identity existed can't tell a replaced folder
+    /// from the one it verified: it asks for a fresh scan, and still decodes.
+    @Test func bunTargetWithoutAFolderIdentityAsksForAScan() throws {
+        let f = try Fixture()
+        try f.file("home/.bun/install/cache/listed.tgz", mb: 1)
+        let cache = f.path("home/.bun/install/cache")
+        let t = CommandTarget.bunCacheDelete(path: cache, real: CommandTarget.canonical(cache))
+        let why = try #require(t.mismatch(installed: { _ in false }))
+        #expect(why.contains("重新扫描") || why.contains("scan again"))
+        // The shape such a report has on disk: no `folder` key at all.
+        let json = #"{"bunCacheDelete":{"path":"\#(cache)","real":"\#(CommandTarget.canonical(cache))"}}"#
+        #expect(try JSONDecoder().decode(CommandTarget.self, from: Data(json.utf8)) == t)
+    }
+
+    /// A large regular file named `cache` is not a cache folder: it is never listed.
+    @Test func bunCacheIgnoresAPlainFileNamedCache() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache", mb: 60)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.root)
+        c.allowAnyPath = true
+        #expect(DevCacheRecognizer.bun(c, installed: false, running: { [] }) == nil)
+    }
+
+    /// An old report carries a plain delete with no verified folder: it is skipped too.
+    @Test func executorSkipsOldBunDeleteWithoutATarget() throws {
+        let f = try Fixture()
+        try f.file(".bun/install/cache/listed.tgz", mb: 60)
+        let stale = ReclaimItem(id: "cache:bun", label: "bun download cache", path: f.path(".bun/install/cache"),
+                                bytes: 60 << 20, tier: .regenerable,
+                                action: .delete(path: f.path(".bun/install/cache")),
+                                reason: "an old report", preselected: true)
+        #expect(stale.target == nil)
+        let ex = Executor(store: nil, log: { _ in }, note: nil, isCancelled: { false }, elevate: nil,
+                          confirmForceQuit: nil, agentFolders: [], toolInstalled: { _ in false })
+        let out = ex.run([stale])
+        #expect(out.count == 1)
+        #expect(out[0].status == .skipped)
+        #expect(FileManager.default.fileExists(atPath: f.path(".bun/install/cache/listed.tgz")))
+    }
+
+    /// No change time in the index and the folder itself unreadable: no evidence, no tick.
+    @Test func bunCacheIsNotPreselectedWithoutAChangeTime() throws {
+        let f = try Fixture()
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        try f.file(".bun/install/cache/pkg/a.tgz", mb: 60)
+        let tree = f.scan()
+        let node = try #require(tree.find(f.path(".bun/install/cache")))
+        tree.node(node).pointee.t_newest = 0
+        try FileManager.default.removeItem(atPath: f.path(".bun/install/cache"))
+        var c = RecognizeContext(tree: tree, activity: ActivityIndex(), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        #expect(!item.preselected)
+        #expect(item.warnings.contains { $0.contains("修改时间") || $0.contains("when it last changed") })
+    }
+
+    /// Only the whole cache's timestamps can justify a tick: the folder's own mtime is put
+    /// back 30 days, but its ctime is "now", which `Guards.recentChange` reads. A tick here
+    /// proves the decision comes from the index's newest node, not the folder alone.
+    @Test func bunCacheIsPreselectedWhenTheWholeCacheIsOld() throws {
+        let f = try Fixture()
+        try f.file("project/package.json", text: #"{"private":true}"#)
+        try f.file(".bun/install/cache/pkg/a.tgz", mb: 60)
+        f.age(days: 30)
+        var c = RecognizeContext(tree: f.scan(), activity: ActivityIndex(), home: f.root)
+        c.allowAnyPath = true
+        let item = try #require(DevCacheRecognizer.bun(c, installed: false, running: { [] })?.items[0])
+        #expect(item.preselected)
+    }
+
     @Test func frameSequenceVersusCameraBurst() throws {
         let f = try Fixture()
         for i in 0..<320 { try f.png(String(format: "render/frames/%05d.png", i)) }
