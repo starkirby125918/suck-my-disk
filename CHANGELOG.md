@@ -8,6 +8,8 @@ All notable changes to SuckMyDisk. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-29
+
 ### Fixed
 
 - **bun cache** could fail with `exit 1: error: No package.json was found for directory "/"`. bun's `pm cache rm` only runs inside a project, and an app opened from Finder works in `/`. The item runs that command from a small project of the app's own, but only when `bun pm cache` names the same folder it lists. The plan records the canonical folder it verified, and the executor checks it again right before cleaning — asking bun from the same project and environment — and skips when the answer moved, a parent folder became a symlink, or the folder is no longer a directory (a regular file that took its place is left alone), or a different folder now sits at that path (its device and inode are recorded). A report saved before this check existed is skipped too; scan again. When bun is not installed the folder is deleted, and that fallback carries the same protection: it must still be the verified directory, not a symlink, a regular file, a replacement folder, or a folder reached through a redirected parent; and if bun has become available by the time it runs (installed since, or the CLI sees a different PATH than the app), nothing is deleted and it asks for a fresh scan. With the cache moved elsewhere (`$BUN_INSTALL`, `$XDG_CACHE_HOME`, a bunfig `cache`) the item only guides, and guiding items are never ticked. An item is preselected only when the index says every file in the cache is older than seven days and nothing is using it (through either spelling of its path); without that evidence it stays unticked and says why. The estimate is a conservative lower bound: how much of the shared hard-link data comes back is unknown.
@@ -460,7 +462,8 @@ Developer ID and notarized.
   `smd reclaim` (dry run by default), `smd hibernate`, `smd wake`,
   `smd journal`.
 
-[Unreleased]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/kadaliao/suck-my-disk/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kadaliao/suck-my-disk/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/kadaliao/suck-my-disk/compare/v0.8.1...v0.9.0

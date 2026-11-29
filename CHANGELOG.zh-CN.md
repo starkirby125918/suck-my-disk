@@ -6,6 +6,8 @@ SuckMyDisk 的所有重要变化都记在这里。格式参照 [Keep a Changelog
 
 ## [未发布]
 
+## [0.10.1] - 2026-11-29
+
 ### 修复
 
 - **bun 缓存**清理会失败，报 `exit 1: error: No package.json was found for directory "/"`。bun 的 `pm cache rm` 只能在项目目录里运行，而从访达打开的 App 工作目录是 `/`。现在这条命令会在 App 自己的一个小项目里运行，但只在 `bun pm cache` 指出的目录和列出的目录一致时才运行。计划里会记下当时确认的规范路径，执行器在真正清理前用同一个项目、同一份环境再问一次 bun，答案变了、父目录被换成符号链接、目标已经不是目录（例如被换成普通文件），或者同一位置换成了另一个目录（会记下目录的设备号和 inode），就跳过。旧版本生成、没有记录目标的列表也会跳过，重新扫描即可。bun 没装时删除这个文件夹，这条回退同样有保护：必须还是当初确认的那个目录，不能是符号链接、同名普通文件、换上来的另一个目录，也不能是经过改向父目录到达的目录；执行时如果 bun 已经能用了（后来装上了，或者 CLI 和 App 的 PATH 不一样），就不删，提示重新扫描。缓存被 `$BUN_INSTALL`、`$XDG_CACHE_HOME` 或 bunfig 的 `cache` 指到别处时，这一项只给手动指引，而且指引项永不预选。只有索引显示缓存里每个文件都超过 7 天没变、且没有程序在用时（两种路径写法都会查）才预选；没有这个证据就保持不勾并说明原因。可腾出的空间是保守下界：共享的硬链接数据能腾出多少并不确定。
@@ -263,7 +265,8 @@ SuckMyDisk 的所有重要变化都记在这里。格式参照 [Keep a Changelog
 - 中文和英文，跟随系统语言。
 - **`smd` 命令行**，和 App 用同一个引擎、同一份索引：`smd things`、`smd reclaim`（默认只预演）、`smd hibernate`、`smd wake`、`smd journal`。
 
-[未发布]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.0...HEAD
+[未发布]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/kadaliao/suck-my-disk/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kadaliao/suck-my-disk/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/kadaliao/suck-my-disk/compare/v0.8.1...v0.9.0
