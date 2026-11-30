@@ -6,9 +6,13 @@ SuckMyDisk 的所有重要变化都记在这里。格式参照 [Keep a Changelog
 
 ## [未发布]
 
+## [0.10.2] - 2026-12-01
+
+需要 macOS 26 或更高版本，支持 Apple 芯片和 Intel。已用 Developer ID 签名并通过 Apple 公证。从 0.10.1 升级会沿用现有索引，无需全盘重扫。
+
 ### 新增
 
-- **最小化后收起 Dock 图标。** 设置里新增开关：窗口全部最小化或关闭后，SuckMyDisk 从 Dock 里收起，只留菜单栏图标；打开窗口时图标回来。
+- **最小化后收起 Dock 图标。** 在设置中打开新开关后，所有窗口都最小化或关闭时，SuckMyDisk 会隐藏 Dock 图标，只保留菜单栏图标。再次打开窗口，Dock 图标就会回来。开关默认关闭。
 
 ## [0.10.1] - 2026-11-29
 
@@ -269,7 +273,8 @@ SuckMyDisk 的所有重要变化都记在这里。格式参照 [Keep a Changelog
 - 中文和英文，跟随系统语言。
 - **`smd` 命令行**，和 App 用同一个引擎、同一份索引：`smd things`、`smd reclaim`（默认只预演）、`smd hibernate`、`smd wake`、`smd journal`。
 
-[未发布]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.1...HEAD
+[未发布]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/kadaliao/suck-my-disk/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/kadaliao/suck-my-disk/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kadaliao/suck-my-disk/compare/v0.9.0...v0.9.1
