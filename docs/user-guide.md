@@ -41,7 +41,10 @@ preferred language, English otherwise. To pick one yourself, open **Settings**
 (⌘,) → **Language** and choose 简体中文 or English; the change shows after the
 app reopens (**Relaunch Now** does it in a second or two, and scan results are
 kept). **Appearance** in the same place picks Light or Dark instead of
-following the system, and changes right away.
+following the system, and changes right away. **Hide the Dock icon when
+minimized to the menu bar** keeps SuckMyDisk out of the Dock once every window
+is minimized or closed: only the menu bar item stays, and opening a window
+brings the icon back.
 
 ## Full Disk Access
 

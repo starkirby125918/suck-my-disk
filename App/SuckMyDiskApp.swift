@@ -12,7 +12,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Before any window shows. `--snapshot-appearance` overrides it later.
-        MainActor.assumeIsolated { Appearance.apply() }
+        MainActor.assumeIsolated {
+            Appearance.apply()
+            DockIcon.install()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -21,6 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if CommandLine.arguments.contains("--demo") { model.startDemo() } else { model.start() }
             Self.updater?.start(model)
             Snapshotter.runIfRequested(model)
+            // Now that the launch window exists (or was suppressed by `--hidden`), settle
+            // whether the Dock should show the icon.
+            DispatchQueue.main.async { MainActor.assumeIsolated { DockIcon.evaluate() } }
         }
     }
 

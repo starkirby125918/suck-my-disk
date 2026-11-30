@@ -110,6 +110,7 @@ struct SettingsView: View {
     @Environment(Updater.self) private var updater
     @Environment(Helper.self) private var helper
     @AppStorage(Appearance.key) private var appearance = Appearance.system
+    @AppStorage(DockIcon.key) private var hideDockIcon = false
     @State private var language = Language.saved
     @State private var cli = CommandLineTool()
 
@@ -123,6 +124,9 @@ struct SettingsView: View {
                 Picker(L("语言", "Language"), selection: $language) {
                     ForEach(Language.allCases) { Text($0.title).tag($0) }
                 }
+                Toggle(L("最小化到菜单栏后隐藏 Dock 图标", "Hide the Dock icon when minimized to the menu bar"),
+                       isOn: $hideDockIcon)
+                    .onChange(of: hideDockIcon) { DockIcon.evaluate() }
                 if language.isChinese != Fmt.isChinese {
                     HStack {
                         Text(L("重新打开 SuckMyDisk 后换成 English。", "Switches to 简体中文 when SuckMyDisk reopens.")
@@ -136,6 +140,11 @@ struct SettingsView: View {
                 }
             } header: {
                 Text(L("通用", "General"))
+            } footer: {
+                Text(L("开启后，窗口最小化或关闭后 SuckMyDisk 会从 Dock 里收起，只留菜单栏图标；从菜单栏打开窗口时图标回来。",
+                       "When on, SuckMyDisk leaves the Dock once every window is minimized or closed, and stays in the menu bar; opening a window brings the icon back."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             .onChange(of: appearance) { Appearance.apply(appearance) }
             .onChange(of: language) { Language.save(language) }

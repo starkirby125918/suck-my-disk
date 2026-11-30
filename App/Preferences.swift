@@ -73,3 +73,66 @@ enum Language: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// Whether SuckMyDisk keeps a Dock icon while it lives only in the menu bar.
+///
+/// macOS keeps a regular app's Dock icon even when every window is minimized or closed, and
+/// this app already has a menu bar item. Switching the activation policy to `.accessory`
+/// while no ordinary window is on screen removes the Dock icon; switching back to `.regular`
+/// when one returns puts it back. The choice is stored, so it survives a relaunch.
+@MainActor
+enum DockIcon {
+    static let key = "hideDockIconWhenMinimized"
+
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    private static var installed = false
+
+    /// Watch window state once, at launch. Does not settle the policy yet: at that point the
+    /// main window may not exist, and hiding for it would flash the icon out and back.
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        let center = NotificationCenter.default
+        // Activation can arrive before the scene creates or finally hides its window (a
+        // `--hidden` launch opened through LaunchServices, for example). Settle once more
+        // shortly after, when the window list is stable.
+        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                MainActor.assumeIsolated { evaluate() }
+            }
+        }
+        for name in [NSWindow.didMiniaturizeNotification,
+                     NSWindow.didDeminiaturizeNotification,
+                     NSWindow.willCloseNotification,
+                     NSWindow.didBecomeKeyNotification,
+                     NSWindow.didBecomeMainNotification,
+                     NSWindow.didEnterFullScreenNotification,
+                     NSWindow.didExitFullScreenNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                // `willClose` runs before the window leaves the list; settle on the next turn.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { evaluate() }
+                }
+            }
+        }
+    }
+
+    /// Hide the Dock icon only when the switch is on and no ordinary window is on screen.
+    static func evaluate() {
+        guard installed else { return }
+        let windows: [NSWindow] = NSApp.windows
+        let onScreen = windows.contains { (w: NSWindow) in
+            !(w is NSPanel) && w.canBecomeKey && w.isVisible && !w.isMiniaturized
+        }
+        apply(hidden: enabled && !onScreen)
+    }
+
+    private static func apply(hidden want: Bool) {
+        let target: NSApplication.ActivationPolicy = want ? .accessory : .regular
+        // Compare against what AppKit has now, not what we last asked for: `setActivationPolicy`
+        // can fail, and the next window event must retry instead of skipping the switch.
+        guard NSApp.activationPolicy() != target else { return }
+        NSApp.setActivationPolicy(target)
+    }
+}

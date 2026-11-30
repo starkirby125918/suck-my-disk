@@ -8,6 +8,10 @@ All notable changes to SuckMyDisk. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Keep the Dock clear while minimized.** Settings has a switch that removes SuckMyDisk from the Dock once every window is minimized or closed, leaving only the menu bar item; opening a window brings the icon back.
+
 ## [0.10.1] - 2026-11-29
 
 ### Fixed
