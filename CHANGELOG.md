@@ -8,6 +8,10 @@ All notable changes to SuckMyDisk. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Windows and Linux preview for this fork.** [Scan one directory](port/README.md) from a standalone CLI or desktop window. Both report logical and allocated bytes and count hard-linked data once. No cleanup actions are available in the preview.
+
 ## [0.10.2] - 2026-12-01
 
 Requires macOS 26 or later on Apple silicon or Intel. Signed with Developer ID and notarized by Apple. Upgrading from 0.10.1 keeps your existing index and needs no full scan.

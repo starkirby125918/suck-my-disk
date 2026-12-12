@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/smd-core", "crates/smd-platform", "crates/smd-cli", "crates/smd-gui"]
+default-members = ["crates/smd-core", "crates/smd-platform", "crates/smd-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+smd-core = { path = "crates/smd-core" }
+smd-platform = { path = "crates/smd-platform" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+debug = 1

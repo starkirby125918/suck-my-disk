@@ -21,6 +21,8 @@
 
 ---
 
+**Windows 和 Linux 预览版** · [构建和试用只读扫描器](port/README.zh-CN.md)。独立命令行可在无桌面环境运行，图形版共用同一扫描器。下文的功能与安装说明适用于 macOS。
+
 用 AI 做东西的人，磁盘满得特别快：每个实验都带一份 `node_modules` 和 `.venv`，
 Rust 有 `target`，渲染视频留下成千上万张帧，还有 uv、npm、Homebrew 的缓存，
 Ollama 和 Hugging Face 的模型。按文件夹统计大小的工具只能告诉你空间在*哪儿*。

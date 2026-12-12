@@ -21,6 +21,8 @@
 
 ---
 
+**Windows and Linux preview** · [Build and run the read-only scanner](port/README.md). The standalone CLI works without a desktop. The optional GUI uses the same scanner. The features and installation instructions below apply to macOS.
+
 Disks of people who build things with AI fill up fast: `node_modules` and `.venv`
 in every experiment, Rust `target` folders, thousands of rendered video frames,
 uv / npm / Homebrew caches, Ollama and Hugging Face models. A folder-size tool
