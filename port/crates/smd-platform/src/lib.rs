@@ -1,5 +1,7 @@
 //! Platform-specific metadata behind one read-only, single-volume traversal.
 
+pub mod refresh;
+
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod native;
@@ -43,6 +45,17 @@ pub fn read_prefix(index: &Index, node: &Node, limit: usize) -> io::Result<Vec<u
     if limit > 8 * 1024 * 1024 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    if node.is_dir || node.links != 1 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let (volume, directory) = checked_parent(index, node)?;
+    let file = volume.open_verified(&directory, node)?;
+    let mut data = Vec::new();
+    file.take(limit as u64).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn checked_parent(index: &Index, node: &Node) -> io::Result<(native::Volume, Directory)> {
     let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "unverified scan entry");
     let rel = node.path.strip_prefix(&index.root).map_err(|_| denied())?;
     if rel.as_os_str().is_empty()
@@ -50,9 +63,8 @@ pub fn read_prefix(index: &Index, node: &Node, limit: usize) -> io::Result<Vec<u
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
         || node.path.iter().any(private_name)
-        || node.is_dir
         || node.incomplete
-        || node.links != 1
+        || node.links == 0
     {
         return Err(denied());
     }
@@ -77,10 +89,68 @@ pub fn read_prefix(index: &Index, node: &Node, limit: usize) -> io::Result<Vec<u
         Some(lookup(parent).filter(|p| p.is_dir).ok_or_else(denied)?.id)
     };
     let directory = volume.directory(parent, expected)?;
-    let file = volume.open_verified(&directory, node)?;
-    let mut data = Vec::new();
-    file.take(limit as u64).read_to_end(&mut data)?;
-    Ok(data)
+    Ok((volume, directory))
+}
+
+/// Read current identity without following links. Identity alone is not an
+/// authorization to move an item.
+pub fn fingerprint(path: &Path) -> io::Result<(String, u128)> {
+    let absolute = std::path::absolute(path)?;
+    if absolute.iter().any(private_name) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    match native::open_root(&absolute) {
+        Ok(volume) => Ok((volume.space()?.id, volume.root_id()?)),
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => {
+            let parent = absolute.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let volume = native::open_root(parent)?;
+            Ok((volume.space()?.id, volume.file_id(&absolute)?))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Move exactly one previously selected item to a recoverable destination.
+/// The executor also enforces policy (Git, process use and user confirmation).
+/// This backend has no permanent deletion fallback.
+pub fn recycle(snapshot: &Index, node: &Node) -> io::Result<()> {
+    let (volume, directory) = checked_parent(snapshot, node)?;
+    let changed = || io::Error::other("target changed or is not safe to recycle");
+    let git = |path: &Path| path.iter().any(|part| part.eq_ignore_ascii_case(".git"));
+    if git(&node.path)
+        || node
+            .path
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Err(changed());
+    }
+    for ancestor in node.path.ancestors().take_while(|p| *p != snapshot.root) {
+        let position = snapshot
+            .entries
+            .binary_search_by(|entry| entry.path.as_path().cmp(ancestor))
+            .map_err(|_| changed())?;
+        let (current, id) = fingerprint(ancestor)?;
+        if current != snapshot.volume_id || id != snapshot.entries[position].id {
+            return Err(changed());
+        }
+    }
+    if node.is_dir {
+        let fresh = index(&node.path, 1, &AtomicBool::new(false))?;
+        let start = snapshot.entries.partition_point(|n| n.path <= node.path);
+        let old = snapshot.entries[start..]
+            .iter()
+            .take_while(|n| n.path.starts_with(&node.path));
+        if fresh.volume_id != snapshot.volume_id
+            || fresh.summary.errors != 0
+            || fresh.summary.skipped != 0
+            || fresh.entries.iter().any(|n| git(&n.path))
+            || !fresh.entries.iter().eq(old)
+        {
+            return Err(changed());
+        }
+    }
+    native::recycle(&volume, &directory, node)
 }
 
 fn check(cancel: &AtomicBool) -> io::Result<()> {

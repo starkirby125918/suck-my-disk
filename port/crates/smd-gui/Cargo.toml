@@ -9,7 +9,10 @@ tauri-build = "2"
 
 [dependencies]
 smd-core.workspace = true
+smd-engine.workspace = true
 smd-platform.workspace = true
 serde.workspace = true
-tauri = { version = "2", features = ["custom-protocol"] }
+serde_json.workspace = true
+notify = "8"
+tauri = { version = "2", features = ["custom-protocol", "tray-icon"] }
 tauri-plugin-dialog = "2"

@@ -21,7 +21,7 @@
 
 ---
 
-**Windows and Linux preview** · [Build and run the read-only scanner](port/README.md). The standalone CLI works without a desktop. The optional GUI uses the same scanner. The features and installation instructions below apply to macOS.
+**Windows and Linux · `0.2.0-alpha.1`** — [Try the desktop app or the standalone CLI](port/README.md). Linux servers can scan, review and confirm plans without a desktop. Start with `smd-gui --demo` or `smd things --root . --json`. **This alpha can change files and permanently erase selected browser records.** The release badge, screenshots and installation instructions below describe macOS.
 
 Disks of people who build things with AI fill up fast: `node_modules` and `.venv`
 in every experiment, Rust `target` folders, thousands of rendered video frames,

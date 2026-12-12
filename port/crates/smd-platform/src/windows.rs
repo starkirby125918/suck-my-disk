@@ -17,6 +17,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
 
+#[path = "windows_trash.rs"]
+mod trash;
+pub(super) use trash::recycle;
+
 pub(super) struct Volume {
     serial: u64,
     root: PathBuf,
@@ -155,6 +159,24 @@ pub(super) fn open_root(root: &Path) -> io::Result<Volume> {
 }
 
 impl Volume {
+    pub(super) fn root_id(&self) -> io::Result<u128> {
+        let handle = self._ancestors.last().ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(u128::from_le_bytes(identity(handle)?.FileId.Identifier))
+    }
+
+    pub(super) fn file_id(&self, path: &Path) -> io::Result<u128> {
+        let handle = open(&local_path(path)?)?;
+        let meta = handle.metadata()?;
+        let id = identity(&handle)?;
+        if !meta.is_file()
+            || excluded(meta.file_attributes())
+            || id.VolumeSerialNumber != self.serial
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(u128::from_le_bytes(id.FileId.Identifier))
+    }
+
     pub(super) fn open_verified(&self, _directory: &Directory, node: &Node) -> io::Result<File> {
         let path = local_path(&node.path)?;
         if excluded(fs::symlink_metadata(&path)?.file_attributes()) {

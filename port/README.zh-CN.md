@@ -1,61 +1,173 @@
-# Windows 与 Linux 只读扫描原型
+# Windows 与 Linux · 0.2.0-alpha.1
 
-[English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md)
+[English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
 
-`0.1.0-alpha.1` 提供两个独立入口。用 `smd` 在终端扫描一个明确指定的目录，或打开 `smd-gui` 选择文件夹。两个入口都只读取目录项和文件元数据。扫描不会改动目标，不会清理文件。桌面运行时可能保存自己的界面缓存。
+**用 `smd-gui --demo` 查看合成数据，或用 `smd things --root . --json` 查看当前目录的报告。** 本分支的独立命令行和 Tauri 桌面程序共用 Rust 引擎。macOS 版保留独立实现与发布流程。
+
+**本版可以实际改动数据。** 扫描与预演会保存本地状态。确认执行后，程序可能把文件移入回收站、运行缓存清理工具或永久清除浏览器记录。首次试用请用测试账号和临时目录，先备份无法重建的内容。
 
 ## 试用本地构建包
 
-在空目录解压对应的 x86-64 预览包。Windows 运行 `smd-gui.exe` 或 `.\smd.exe scan . --json`。Linux 运行 `./smd-gui` 或 `./smd scan . --json`。图形版也接受一个目录作为启动参数，不带参数时等待选择。用右上角按钮切换中英文或深浅主题。按 F5 重新扫描。测试包未签名，未发布，暂不提供安装器或自动更新。
+将各 x86-64 压缩包分别解压到空目录，再以普通用户身份在对应目录执行下方命令。以下是本地预览包的约定名称，未对外发布或签名。Windows 暂无安装器。
 
-Linux 无桌面环境只需 CLI 包。可在没有显示服务器、会话总线或交互终端的普通账号下运行。无需安装 Node、GTK 或 WebKitGTK。CLI 预览包在 Debian 12 上编译，动态依赖 glibc 和 libgcc。Linux 桌面端需要 GTK 3、WebKitGTK 4.1 和图形会话，Windows 桌面端需要 WebView2。
+| 目标 | 压缩包 | 运行条件 |
+|---|---|---|
+| Windows | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
+| Linux 命令行，含服务器 | `smd-linux-x64.tar.gz` | `smd` 需要兼容的 glibc 及系统库，无需桌面、GTK、WebKitGTK、Node、会话总线或交互终端。 |
+| Linux 桌面 | `smd-gui-linux-x64.tar.gz` | `smd-gui` 需要图形会话、GTK 3 及 WebKitGTK 4.1。托盘功能取决于桌面和指示器库。 |
 
-## 从源码运行
+Debian 12 也可以单独安装 `smd-cli` 或 `smd-gui` 的 amd64 `.deb`。两包可共存，服务器只需 CLI。GUI 托盘建议使用 `libayatana-appindicator3-1`。从源码编译后，在 `port/` 中按目标执行 `bash packaging/debian.sh cli` 或 `bash packaging/debian.sh gui`，需 `dpkg-dev`、`binutils` 和 Python 3。
 
-从仓库的 `port/` 开始。使用 Rust 2024 edition，验证版本为 Windows Rust 1.100.0 MSVC 与 Linux Rust 1.100.1。Windows 需安装 MSVC C++ 构建工具及 Windows SDK，Linux 需 C 链接器。桌面端另见 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/)。默认 workspace 成员不含 GUI。
+### Windows PowerShell
 
-```sh
-cargo build --locked --release -p smd-cli
-cargo run --locked -p smd-cli -- scan ./crates --json
-cargo run --locked -p smd-gui -- ./crates
+```powershell
+.\smd.exe --version
+.\smd.exe scan . --threads 4 --json
+.\smd.exe things --root . -v
+.\smd.exe reclaim --root . --dry-run --json
+.\smd-gui.exe --demo
 ```
 
-`smd scan --json -- <目录>` 可处理以短横线开头的名称。`SMD_LANG=zh` 或 `SMD_LANG=en` 控制 CLI 文案。`--json` 将单个摘要写入 stdout，诊断走 stderr。
+### Linux 无桌面环境
+
+在命令行包的目录运行。子 Shell 内的环境变量改动不会影响当前终端。将标准输入重定向到空设备可验证流程无需交互。
+
+```sh
+(
+  unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
+  export SMD_LANG=en
+  exec </dev/null
+  ./smd scan . --threads 4 --json
+  ./smd things --root . --json
+  ./smd reclaim --root . --dry-run --json
+  ./smd journal --root . --json
+)
+```
+
+### 图形界面
+
+Linux 在桌面包目录运行 `./smd-gui --demo`。两端均可去掉 `--demo` 后选择文件夹，或在启动时传入目录。可查看概览、分类、方块图、时间线与日志。勾选后先检查预演内容，再通过系统对话框决定是否执行。按 `F5` 重新扫描。设置中可切换语言、主题、项目休眠天数和自动刷新。
+
+自动刷新默认关闭。停留在概览页且没有操作时，程序可按变化重扫子树，并定期全扫。监听上限含根目录共 256 个目录。覆盖不足、事件丢失或原索引不完整时可能回退全扫。外接卷需要手动刷新。程序关闭后没有后台服务记录变化。
+
+## 命令速查
+
+用 `smd --help` 查看语法。表中假定 `smd` 已在搜索路径里，直接运行解压包时请改为 `.\smd.exe` 或 `./smd`。以 `--root <dir>` 让报告、预演、历史和日志使用同一范围。未指定时，报告默认扫描当前用户的主目录。用 `SMD_LANG=zh` 和 `SMD_LANG=en` 选择命令行语言。使用 JSON 时结果写入 stdout，诊断写入 stderr。
+
+| 命令 | 行为 |
+|---|---|
+| `scan <dir>... [--threads N]` | 须明确给出至少一个目录。可指定 1–64 个工作线程。目录名以短横线开头时用 `scan --json -- <dir>`。同卷的嵌套根会合并。 |
+| `top [path] [-n N] [--rescan]` | 按分配量排列直接子项，默认取前 25 项。可能读取一小时内的缓存。 |
+| `bench [dir] [--threads N]` | 测量建立索引的耗时，默认依次测试 1、4、8、16 线程。建议指定目录，否则使用 `~/workspace`。 |
+| `things [volume] [--days N] [--rescan] [-v]` | 重新生成报告。默认按 30 天判断项目休眠。近期产物改动和重建证据不足会影响预选。 |
+| `reclaim [volume] [--select 1,2] [--add 3] [--remove 4]` | 预演选中项。仅指引的条目不编号。依次替换预选、追加、最后排除。 |
+| `hibernate <project>` | 预演指定项目中可操作的可重建产物，包含需要手动复核的条目。相对项目路径从扫描根目录算起。 |
+| `wake <project>` | 显示该项目路径下已完成操作的恢复提示，不运行任何命令。 |
+| `apps [--rescan]` | 列出范围内可识别的应用，覆盖率取决于本地目录结构。 |
+| `uninstall <app> [--keep-app]` | 只接受唯一匹配且支持操作的目标。独立 AppImage 可移入回收站，只清缓存需要可验证的缓存项。系统安装包及 Windows 已安装程序仍应使用系统管理工具。 |
+| `journal` | 查看所选范围内最近 500 条操作记录。 |
+| `history` / `volumes` | 查看每日采样或列出可识别的本地卷根。将卷根作为位置参数传给 `things` 和 `reclaim`，按外接卷规则仅识别项目与媒体。 |
+| `update --check <bundle> [--stage <new-directory>]` | 验证本地更新包。显式指定暂存目录后解包到新位置，不启动程序。 |
+
+## 预演、确认与恢复
+
+1. 先运行 `smd things --root <dir> -v`。阅读操作、理由、警告和恢复提示。不能仅凭文件时间或成片匹配就判断源素材可丢弃。
+2. 用 `smd reclaim --root <dir> --dry-run --json` 预演。核对实际编号后才使用类似 `--select 2,5 --remove 5` 的参数。按编号选择需要同一份缓存报告、范围、语言和休眠天数。要刷新时先重新生成报告，再重新选择。
+3. 核对 `items`、`warnings`、`planId` 和 `expiresAt`。确认后才在同一命令及目标上追加 `--yes --plan <planId>`，去掉选择参数、`--dry-run`、`--threads` 和 `--rescan`。计划 10 分钟后过期，重新扫描可能使它提前失效。单独传入 `--yes` 会被拒绝。
+4. 按一次 `Ctrl+C` 请求取消，再次中断会强制退出。用 `journal --root <dir>` 查看 `done`、`skipped`、`failed`、`stopped` 和 `interrupted`。组合操作可能已完成部分步骤。重试前先检查原文件和回收站。
+5. 清空回收站前用系统的还原功能恢复文件。无桌面 Linux 请同时保留文件和对应的 `.trashinfo` 记录，交给兼容的还原工具处理。`wake` 仅展示重建建议。**工具清理和浏览器记录擦除无法通过回收站撤销。**
+
+### 哪些操作会改动数据
+
+- **文件。** 执行前会重扫并核对目标、卷与文件身份、Git 状态和进程信息。文件和目录清理采用回收方式，包括可重建的项目产物。进程检查可能漏掉部分已打开的文件，请先关闭相关应用。无法核实的操作可能被跳过。
+- **缓存。** 直接调用工具仅限 Linux 上已核验的 `bun` 与 `uv` 适配器，要求缓存路径符合预期、程序可信且 Landlock 写入限制生效。Windows 和其他工具没有安全动作时只给指引。
+- **浏览器配置。** 先关闭浏览器并备份配置。部分 Chromium 与 Firefox 系浏览器可手动清除本机历史、Cookie、表单记录或 Chromium 下载列表。清除 Cookie 可能使登录失效。候选 SQLite 库限 8 MiB 以内。只支持精确匹配的版本和表结构，实测仅用合成库。真实配置常因额外表、活动日志、WAL 模式或锁退回指引。同一库的不同操作须分别预演。不提供密码或书签删除。
+- **媒体与模型。** 只有目录中全是连续编号的 PNG 或基线 JPEG 帧、至少 300 张且分配量达到 50 MB，才可能手选移入回收站。扫描器逐张读取候选帧的完整文件，每张上限 8 MiB，核对图像结构和尺寸一致性，不解码像素。编号缺口、EXIF、其他文件、链接、子目录、Git 跟踪或核验不完整都会阻止整目录操作。成片匹配仅作提示，绝不预选帧目录。勾选前请先备份原帧。模型库默认仅提示，已核实的独立 GGUF 文件可以手动回收。
+
+## 读懂结果
+
+单根的 `scan --json` 返回单份摘要。多根输入返回分根摘要列表。`things --json` 报告包含 `things[].items[]`。字段和动作结构尽量沿用 Swift 模型，仍需用真实 macOS 报告做完整对照。
 
 | 字段 | 口径 |
 |---|---|
-| `files` / `unique_files` | 普通文件名数 / 按卷内完整文件身份去重后的文件数 |
-| `directories` | 已进入的子目录数，不含所选根 |
-| `logical_bytes` | 每个文件名各计一次逻辑长度 |
-| `allocated_bytes` | 每个文件身份只计一次已知分配量，不含目录开销。克隆或去重区段仍可能重算，不能据此承诺删除后的收益 |
-| `skipped` / `errors` | 按规则跳过的条目 / 读取或计量失败数。无权限目录中的内容未知 |
+| `files` / `unique_files` | 普通文件名数量及卷内去重后的文件数量。 |
+| `directories` | 检测到的子目录数量，不含根。目录本身可被列出，内部文件可能不可读。 |
+| `logical_bytes` / `allocated_bytes` | 逻辑长度按名称累加，已知分配量按文件身份去重，不含目录自身开销。克隆或共享区段仍可能重叠。 |
+| `skipped` / `errors` | 按规则主动跳过的条目数，以及读取或计量失败数。 |
 
-退出码 `0` 表示按规则完成，可能含跳过项。`1` 表示根或 I/O 错误，`2` 表示参数错误，`3` 表示有错误但仍返回部分统计。此摘要与 macOS 的 `things --json` 用途不同。
+同一文件的硬链接可能分布在多个子树，不能将各子树占用直接相加。预演中的 `freed` 当前为零。移入回收站后空间仍被占用，可用空间的变化也可能来自其他进程。
 
-## 可复现实验
+退出码 `0` 表示按排除规则成功完成，`1` 表示运行或读写错误，`2` 表示参数无效，`3` 表示部分结果或有未完成项，`4` 表示操作不受支持或计划被拒绝，`130` 表示中断。部分扫描仍可能返回有效 JSON。仅主动跳过链接不会触发 `3`。
+
+## 本地数据和限制
+
+- **存储。** 命令行与桌面端共用 `smd.sqlite`，其中包含快照、历史、短期计划和操作记录。Linux 使用 `$XDG_STATE_HOME/smd-port` 或 `$HOME/.local/state/smd-port`，Windows 使用 `%LOCALAPPDATA%\smd-port`。绝对路径 `SMD_HOME` 可覆盖状态目录。它**不会**限制扫描范围或重定向回收站。建议放在测试树外的私有本地目录。
+- **隐私。** 生成报告时可能读取元数据、部分文件头、应用清单、浏览器配置库和本机活动时间。状态库、日志和 JSON 可能包含路径、标题、恢复指令及使用习惯。分享前请脱敏。备份状态前请关闭两个入口，并保留 SQLite 附属文件。卷锁可位于运行时目录或临时目录。WebView 偏好与缓存单独存储。
+- **Linux。** 需要 Linux 5.6+ 上可用的 [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) 与 `/proc/self/fd`。允许扫描 ext、XFS、Btrfs、F2FS、tmpfs、OverlayFS、FAT、exFAT 和内核 ntfs3。不支持网络共享和 FUSE 根。[回收站](https://specifications.freedesktop.org/trash/latest/)使用同卷的 `$XDG_DATA_HOME/Trash` 或 `$HOME/.local/share/Trash`，其他卷使用经核验的 `.Trash/$uid` 或 `.Trash-$uid`。没有可用回收位置时移动失败。
+- **Windows。** 可扫描本地固定盘或可移动盘，跳过重解析点、离线项及带召回标记的对象。回收仅限有桌面 Shell 的本地固定 NTFS 盘，使用短于 260 个 UTF-16 码元的普通盘符路径。Shell 否决与结果核验已用模拟回调测试。真实还原、禁用回收站和配额上限仍需在隔离 Windows 账号验证。
+- **两端。** 扫描限于所选卷，不跟随链接。跳过 `.ssh`、`.gnupg` 和 `.dsh` 等受保护路径。不安装提权助手。索引内存随条目数量增长。文件系统、原生 Wayland 会话、可移动盘和发行版尚未全部验证。
+
+## 离线更新
+
+校验目录需包含 `release.json`、`release.json.sig`、`SHA256SUMS` 和对应压缩包。程序核对 Ed25519 签名、版本信息、哈希及包内结构。编译时未内置 `SMD_UPDATE_PUBLIC_KEY` 的版本会拒绝验证。不能用运行时环境变量指定信任来源。Linux 命令行验证命令行包，桌面包请在图形界面设置中验证。
+
+以下示例假定 `./bundle` 含有效签名的更新包。暂存参数可省略，目标须位于更新包外、私有且可写的父目录中，且事先不存在。程序不会下载、自动替换或启动新版本。
+
+```sh
+smd update --check ./bundle --json
+smd update --check ./bundle --stage ./next-version --json
+```
+
+## 从源码构建
+
+从仓库的 `port/` 开始，准备支持 Rust 2024 edition 的工具链，并为内置 SQLite 准备 C/C++ 编译环境。Windows 使用 MSVC 工具链及 Windows SDK。Linux 安装编译器、链接器和构建工具。Cargo 默认 workspace 成员不含 GUI。
+
+```sh
+cargo build --locked --release -p smd-cli
+cargo run --locked -p smd-cli -- scan ./crates --threads 4 --json
+cargo run --locked -p smd-cli -- things --root ./crates --json
+```
+
+桌面构建还需要 [Tauri 构建依赖](https://v2.tauri.app/start/prerequisites/)。Debian 请核对 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、`libxdo-dev`、`librsvg2-dev`、`libssl-dev` 和 `pkg-config`。Debian 12 运行库包括 [`libwebkit2gtk-4.1-0`](https://packages.debian.org/bookworm/libwebkit2gtk-4.1-0) 和 [`libayatana-appindicator3-1`](https://packages.debian.org/bookworm/libayatana-appindicator3-1)。
+
+```sh
+cargo build --locked --release -p smd-gui
+cargo run --locked -p smd-gui -- --demo
+```
+
+## 复现检查
+
+使用隔离测试账号，合成目录与状态目录、回收站分开。Windows 将 `target/release/smd` 替换为 `target/release/smd.exe`。测试脚本需 Python 3.10+ 和 Node。
+
+**无桌面检查。** 检查依赖并执行默认 workspace 测试。验收脚本使用临时数据，在 Linux 实测文件移动。压力脚本自行创建和清理临时树，独立核算总量和内容哈希，仅中断自己的测试子进程。
+
+```sh
+cargo test --locked
+cargo tree --locked -p smd-cli -e normal,build
+python fixtures/acceptance.py target/release/smd
+python fixtures/stress.py target/release/smd --files 100000 --threads 1 4 8
+```
+
+Linux 上另以普通用户运行 `ldd target/release/smd` 和 `cargo test --locked -p smd-cli -- --include-ignored`，确保拒绝访问测试不会被高权限绕过。
+
+**桌面检查。** 覆盖整个 workspace 需要桌面开发库。Node 测试使用模拟的界面通信接口。还需在目标桌面启动程序，对照 `target/Studio` 与命令行结果。样本脚本要求目录尚不存在，生成后会保留以供核对。
 
 ```sh
 cargo fmt --all -- --check
-cargo test --locked
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo tree --locked -p smd-cli -e normal,build
-```
-
-含 `--workspace` 的命令需要桌面开发库。Linux 普通账号另跑 `cargo test --locked -p smd-cli -- --include-ignored`，验证无法进入子目录时返回 3。以具有绕过文件权限能力的用户运行该负例会使结果失真。
-
-用 Python 3 创建一个全新的合成目录，脚本会拒绝已存在的目录。它构造一个 2 MiB 文件、一个硬链接和一个 3 字节小文件，比较扫描前后内容哈希及硬链接关系。目录会保留供 GUI 对照。
-
-```sh
+node --test fixtures/gui.test.js
 python fixtures/sample.py target/Studio target/release/smd
 cargo run --locked -p smd-gui -- target/Studio
 ```
 
-Windows 将上面的 CLI 路径改为 `target/release/smd.exe`。Linux 的 Python 命令可能叫 `python3`。预期为 3 个文件名、2 个独立文件、1 个子目录、4,194,307 逻辑字节。分配量取决于文件系统。使用普通账号在无图形环境验证时，取消设置 `DISPLAY`、`WAYLAND_DISPLAY`、`DBUS_SESSION_BUS_ADDRESS`，将 stdin 接到 `/dev/null`，并用 `ldd target/release/smd` 核对动态依赖。
+### 开发阶段实测
 
-## 范围和限制
+10 万个文件名的样本含 99,998 个独立文件、426 个子目录，逻辑总量 143,759,131 字节。两端的三种并行度均与独立清单一致。拒绝访问返回 `3`，中断返回 `130`，原始清单保持不变。
 
-- Windows 可扫描本地固定盘和可移动盘，拒绝重解析点根，跳过重解析点及离线、召回标记项。Linux 依赖可用的 `openat2`（Linux 5.6+）和 `/proc/self/fd`。当前接受 ext 系列、XFS、Btrfs、F2FS、tmpfs 和 OverlayFS，拒绝其他类型的根。WSL 请选 Linux 内部目录。两端不跟随链接，不跨挂载点。
-- 使用有界的并发遍历，内存用量随索引条目数增长。目录在扫描期间变化会影响结果。仅在自己有权读取的本地目录试用。
-- 仅验证 Windows、Debian 12 容器的 X11 虚拟显示、无桌面容器及 Ubuntu WSL 的 CLI。未验证原生 Wayland、全部卷类型或发行版。没有常驻服务、索引、排行、识别、预演、删除或回收功能。
-- 样本依据为 macOS 基线 `7cd8dc8` 的 [扫描测试](../Packages/DiskCore/Tests/DiskCoreTests/DiskCoreTests.swift) 与 [CLI 编码](../Packages/DiskCore/Sources/smd/main.swift)。尚未取得真实 macOS 报告，后续须在隔离的 macOS 26 测试账号中以合成数据运行 `swift test` 和 `swift run smd things --json`，核对脱敏样本后再验证兼容性。`SMD_HOME` 只隔离状态，不限制扫描范围。
+| 系统 | 分配字节数 | 1 / 4 / 8 线程耗时（秒） | 采样驻留内存峰值（字节） |
+|---|---:|---:|---:|
+| Windows 11 x64 | 5,412,640 | 31.4973 / 8.3439 / 5.8436 | 95,137,792 |
+| Debian 12 x64 容器 | 29,306,880 | 1.4405 / 1.0592 / 0.8556 | 76,615,680 |
+
+这两次单次实验使用加入更新命令之前的优化构建，耗时含进程启动和索引落盘。文件系统、机器负载及操作系统缓存不同，数据仅作各自环境的参考。验证范围和缺口见 [测试对照](../docs/test-parity.zh-CN.md)。

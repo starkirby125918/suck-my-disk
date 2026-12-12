@@ -21,7 +21,7 @@
 
 ---
 
-**Windows 和 Linux 预览版** · [构建和试用只读扫描器](port/README.zh-CN.md)。独立命令行可在无桌面环境运行，图形版共用同一扫描器。下文的功能与安装说明适用于 macOS。
+**Windows 与 Linux · `0.2.0-alpha.1`** — [试用桌面程序或独立命令行](port/README.zh-CN.md)。Linux 服务器无需桌面即可扫描、预演并确认清理。可先用 `smd-gui --demo` 体验界面，或用 `smd things --root . --json` 查看报告。**此版本可改动文件，选中的浏览器记录会被永久清除。** 发布徽章、下文截图和安装说明对应 macOS。
 
 用 AI 做东西的人，磁盘满得特别快：每个实验都带一份 `node_modules` 和 `.venv`，
 Rust 有 `target`，渲染视频留下成千上万张帧，还有 uv、npm、Homebrew 的缓存，

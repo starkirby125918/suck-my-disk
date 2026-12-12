@@ -1,0 +1,324 @@
+"""End-to-end safety cases. Only synthetic data. No Windows Shell operations."""
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.parse
+
+CLI = Path(sys.argv.pop(1)).resolve(strict=True)
+LINUX = sys.platform.startswith("linux")
+
+
+class Scenarios(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="smd-e2e-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "tree"
+        self.root.mkdir()
+        self.state = self.base / "smd-port"
+        self.data = self.base / "data"
+        self.data.mkdir(mode=0o700)
+        self.env = dict(os.environ, SMD_HOME=str(self.state), SMD_LANG="en",
+                        HOME=str(self.base), XDG_DATA_HOME=str(self.data),
+                        TMPDIR=str(self.base), TEMP=str(self.base), TMP=str(self.base))
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]:
+            self.env.pop(key, None)
+
+    def call(self, *args, root=None, code=0):
+        result = subprocess.run([CLI, *args, "--root", str(root or self.root), "--json"],
+                                env=self.env, cwd=self.base, capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(result.returncode, code, (args, result.stdout[-300:], result.stderr[-500:]))
+        if code in (0, 3):
+            return json.loads(result.stdout)
+        self.assertFalse(result.stdout)
+        return result.stderr
+
+    def sample(self, name="Studio.AppImage"):
+        path = self.root / name
+        path.write_bytes(b"synthetic application")
+        return path
+
+    def plan(self, target):
+        return self.call("uninstall", target.name)["planId"]
+
+    def sql(self, sql, args=()):
+        with sqlite3.connect(self.state / "smd.sqlite", timeout=5) as db:
+            result = db.execute(sql, args).fetchall()
+        db.close()
+        return result
+
+    def test_corrupt_cache_is_discarded_and_never_launches_an_action(self):
+        path = self.sample()
+        self.call("things")
+        self.sql("UPDATE snapshots SET data=X'FF'")
+        self.call("reclaim", "--select", "1", code=4)
+        self.assertEqual(len(self.call("apps")), 1)
+        self.assertTrue(path.exists())
+
+    def test_unknown_database_version_is_not_downgraded(self):
+        self.call("things")
+        self.sql("PRAGMA user_version=456")
+        self.call("things", code=1)
+        self.assertEqual(self.sql("PRAGMA user_version")[0][0], 456)
+
+    def test_cache_only_preview_leaves_portable_application_and_preferences_intact(self):
+        app = self.sample("Demo.AppImage")
+        config = self.root / "Demo.AppImage.config/Demo"
+        cache = config / "GPUCache"
+        cache.mkdir(parents=True)
+        for file in (config / "Preferences", cache / "index", cache / "data_0"):
+            file.write_bytes(b"preserve during preview")
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        seen = self.call("uninstall", app.name, "--keep-app")
+        self.assertEqual(len(seen["items"]), 1)
+        self.assertEqual(seen["items"][0]["action"], {"deleteAll": {"paths": [str(cache)]}})
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_changed_application_identity_is_rejected_at_execution(self):
+        path = self.sample()
+        plan = self.plan(path)
+        original = self.base / "retained"
+        path.rename(original)
+        path.write_bytes(b"replacement")
+        outcome = self.call("reclaim", "--yes", "--plan", plan, code=3)
+        self.assertEqual(outcome[0]["status"], "skipped")
+        self.assertEqual(path.read_bytes(), b"replacement")
+        self.assertEqual(original.read_bytes(), b"synthetic application")
+
+    @unittest.skipUnless(LINUX, "Linux isolated browser transactions")
+    def test_running_browser_and_concurrent_profile_changes_prevent_erasure(self):
+        db = self.root / ".config/chromium/Default/History"
+        db.parent.mkdir(parents=True)
+        with sqlite3.connect(db) as conn:
+            conn.executescript("""
+                CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);
+                INSERT INTO meta VALUES('version','70');
+                CREATE TABLE urls(id INTEGER PRIMARY KEY,url TEXT,visit_count INTEGER,last_visit_time INTEGER);
+                INSERT INTO urls VALUES (1,'example.invalid',1,100);
+                CREATE TABLE visits(id INTEGER PRIMARY KEY,url INTEGER REFERENCES urls(id),visit_time INTEGER);
+                INSERT INTO visits VALUES(1,1,100);
+                CREATE TABLE downloads(id INTEGER PRIMARY KEY,target_path TEXT,start_time INTEGER);
+                INSERT INTO downloads VALUES (1,'preserved',100);
+            """)
+        conn.close()
+
+        # A plausible but incomplete schema must stay read-only.
+        untrusted = self.call("things")
+        unknown = [i for t in untrusted["things"] if t["kind"] == "browser" for i in t["items"]]
+        self.assertTrue(unknown and all(i["tier"] == 3 for i in unknown))
+        with sqlite3.connect(db) as conn:
+            conn.executescript("""
+                CREATE TABLE keyword_search_terms(url_id INTEGER REFERENCES urls(id),term TEXT);
+                CREATE TABLE downloads_url_chains(id INTEGER REFERENCES downloads(id),chain_index INTEGER,url TEXT);
+                CREATE TABLE history_sync_metadata(id INTEGER);
+            """)
+        conn.close()
+
+        def history_plan():
+            report = self.call("things")
+            rows = [i for t in report["things"] for i in t["items"] if i["tier"] != 3]
+            number = next(n for n, i in enumerate(rows, 1) if i["id"].startswith("browser:history:"))
+            self.assertEqual(rows[number - 1]["tier"], 4)
+            self.assertFalse(rows[number - 1]["preselected"])
+            return self.call("reclaim", "--select", str(number))["planId"]
+
+        plan = history_plan()
+        before = db.read_bytes()
+        # The process is a harmless sleep binary, under the same test user's control.
+        sleeper = self.base / "chromium"
+        shutil.copyfile(shutil.which("sleep"), sleeper)
+        sleeper.chmod(0o700)
+        proc = subprocess.Popen([sleeper, "90"], cwd=self.base)
+        try:
+            result = self.call("reclaim", "--yes", "--plan", plan, code=3)
+            self.assertEqual(result[0]["status"], "skipped")
+            self.assertIsNone(proc.poll())
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+        self.assertEqual(db.read_bytes(), before)
+        plan = history_plan()
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE urls SET url='changed.invalid' WHERE id=1")
+        conn.close()
+        result = self.call("reclaim", "--yes", "--plan", plan, code=3)
+        self.assertEqual(result[0]["status"], "skipped")
+        plan = history_plan()
+        result = self.call("reclaim", "--yes", "--plan", plan)
+        self.assertEqual(result[0]["status"], "done")
+        with sqlite3.connect(db) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM urls").fetchone(), (0,))
+            self.assertEqual(conn.execute("SELECT target_path FROM downloads").fetchone(), ("preserved",))
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        conn.close()
+
+    def test_stale_report_after_refresh_and_cross_root_use_are_refused(self):
+        app = self.sample()
+        plan = self.plan(app)
+        other = self.base / "other"
+        other.mkdir()
+        self.call("reclaim", "--yes", "--plan", plan, root=other, code=4)
+        self.call("things")
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        self.assertTrue(app.exists())
+        self.assertEqual(self.call("journal"), [])
+
+    def test_age_and_language_are_part_of_the_report_contract(self):
+        self.sample()
+        self.call("things", "--days", "7")
+        self.call("reclaim", "--select", "1", code=4)
+        self.env["SMD_LANG"] = "zh"
+        self.call("reclaim", "--days", "7", "--select", "1", code=4)
+        self.assertEqual(self.call("things")["language"], "zh")
+        self.sql("UPDATE snapshots SET stamp=stamp-3601")
+        self.call("reclaim", "--select", "1", code=4)
+
+    def test_tampered_plan_and_expired_plan_are_refused(self):
+        target = self.sample()
+        plan = self.plan(target)
+        self.sql("UPDATE plans SET body=body || ' ' WHERE id=?", (plan,))
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        other = self.plan(target)
+        self.sql("UPDATE plans SET expires=1 WHERE id=?", (other,))
+        self.call("reclaim", "--yes", "--plan", other, code=4)
+        self.assertTrue(target.exists())
+
+    def test_numbering_ignores_guides_and_previews_are_side_effect_free(self):
+        app = self.sample()
+        self.call("things")
+        for args in [("--select", "1", "--remove", "1"), ("--dry-run",)]:
+            self.assertEqual(self.call("reclaim", *args)["items"], [])
+        selected = self.call("reclaim", "--add", "1")
+        self.assertEqual(selected["items"][0]["action"], {"trash": {"path": str(app)}})
+        self.assertEqual(selected["freed"], 0)
+        self.assertEqual(self.call("journal"), [])
+        self.assertEqual(app.read_bytes(), b"synthetic application")
+
+    def test_missing_application_is_journaled_and_user_data_stays(self):
+        app = self.sample()
+        plan = self.plan(app)
+        moved = self.base / "moved"
+        app.rename(moved)
+        outcome = self.call("reclaim", "--yes", "--plan", plan, code=3)
+        self.assertEqual(outcome[0]["status"], "skipped")
+        self.assertEqual(self.call("journal"), outcome)
+        self.assertTrue(moved.is_file())
+
+    def test_history_is_per_root_and_only_one_entry_per_day(self):
+        self.sample()
+        self.call("things")
+        self.call("things")
+        self.assertEqual(len(self.call("history")), 1)
+        other = self.base / "second"
+        other.mkdir()
+        self.assertEqual(self.call("history", root=other), [])
+        self.call("things", root=other)
+        self.assertEqual(self.call("history", root=other)[0]["scanned"], 0)
+        self.assertEqual(len(self.call("history")[0]["things"]) > 0, True)
+
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    def test_tracked_file_inside_ignored_build_tree_prevents_cleanup(self):
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, env=self.env,
+                           stdout=subprocess.DEVNULL, check=True)
+        git("init", "-q")
+        (self.root / "package.json").write_text("{}")
+        (self.root / ".gitignore").write_text("build/\n")
+        folder = self.root / "build"
+        folder.mkdir()
+        (folder / "precious.txt").write_text("keep")
+        (folder / "bundle").write_bytes(b"x" * (21 << 20))
+        first = self.call("things")
+        self.assertTrue(any(t["kind"] == "project" for t in first["things"]))
+        git("add", "-f", "build/precious.txt")
+        current = self.call("things")
+        self.assertFalse(any(i.get("path") == str(folder) and i["tier"] != 3
+                             for t in current["things"] for i in t["items"]))
+
+    @unittest.skipUnless(LINUX, "private freedesktop Trash only")
+    def test_one_confirmation_only_concurrent_processes_and_manual_restore(self):
+        app = self.sample("渲染 100%.AppImage")
+        original = hashlib.sha256(app.read_bytes()).hexdigest()
+        plan = self.plan(app)
+        def submit(_):
+            return subprocess.run([CLI, "reclaim", "--yes", "--plan", plan, "--root",
+                                   str(self.root), "--json"], cwd=self.base,
+                                  capture_output=True, timeout=60, env=self.env)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, range(2)))
+        self.assertEqual(sorted(r.returncode for r in results), [0, 4], results)
+        self.assertEqual(len(self.call("journal")), 1)
+        self.assertFalse(app.exists())
+        restored = self.data / "Trash/files" / app.name
+        metadata = self.data / "Trash/info" / (app.name + ".trashinfo")
+        info = metadata.read_text()
+        self.assertIn("DeletionDate=", info)
+        self.assertIn("Path=" + urllib.parse.quote(str(app)), info)
+        restored.rename(app)
+        self.assertEqual(hashlib.sha256(app.read_bytes()).hexdigest(), original)
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        self.assertTrue(app.is_file())
+
+    @unittest.skipUnless(LINUX, "private freedesktop Trash only")
+    def test_same_name_swap_and_parent_redirect_never_recycle_the_replacement(self):
+        app = self.sample()
+        plan = self.plan(app)
+        original = self.base / "saved"
+        app.rename(original)
+        app.write_bytes(original.read_bytes())
+        self.assertEqual(self.call("reclaim", "--yes", "--plan", plan, code=3)[0]["status"], "skipped")
+        self.assertTrue(app.exists())
+        self.assertFalse((self.data / "Trash").exists())
+        self.call("things")
+        plan = self.plan(app)
+        saved = self.base / "old-root"
+        self.root.rename(saved)
+        self.root.symlink_to(saved, target_is_directory=True)
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        self.assertTrue(app.exists())
+
+    @unittest.skipUnless(LINUX, "private freedesktop Trash only")
+    def test_hibernate_journals_restore_without_touching_source_or_running_wake(self):
+        project = self.root / "project"
+        output = project / "node_modules"
+        output.mkdir(parents=True)
+        (project / "package-lock.json").write_text("{}")
+        (project / "package.json").write_text("{}")
+        (output / "lib").write_bytes(b"x" * (21 << 20))
+        preview = self.call("hibernate", "project")
+        result = self.call("hibernate", "project", "--yes", "--plan", preview["planId"])
+        self.assertEqual(result[0]["status"], "done")
+        self.assertFalse(output.exists())
+        self.assertEqual((project / "package.json").read_text(), "{}")
+        self.assertEqual(self.call("wake", "project")[0]["restore"], "npm ci")
+        self.assertFalse(output.exists())
+        self.assertEqual(self.call("wake", "proj"), [])
+
+    @unittest.skipUnless(LINUX, "private freedesktop Trash only")
+    def test_in_use_file_is_skipped(self):
+        app = self.sample()
+        plan = self.plan(app)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; print('ready',flush=True); time.sleep(90)",
+                                 str(app)], stdout=subprocess.PIPE, env=self.env)
+        try:
+            self.assertEqual(proc.stdout.readline(), b"ready\n")
+            result = self.call("reclaim", "--yes", "--plan", plan, code=3)
+            self.assertEqual(result[0]["status"], "skipped")
+            self.assertTrue(app.is_file())
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc.stdout.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

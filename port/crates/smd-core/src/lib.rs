@@ -34,7 +34,7 @@ pub struct Index {
     pub volume_id: String,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Summary {
     /// Regular file names, including each hard link.
     pub files: u64,

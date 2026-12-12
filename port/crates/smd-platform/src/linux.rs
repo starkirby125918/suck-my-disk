@@ -7,6 +7,10 @@ use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::PathBuf;
 use std::{io, path::Path};
 
+#[path = "linux_trash.rs"]
+mod trash;
+pub(super) use trash::recycle;
+
 pub(super) struct Volume {
     root: PathBuf,
     handle: File,
@@ -79,6 +83,23 @@ pub(super) fn open_root(root: &Path) -> io::Result<Volume> {
 }
 
 impl Volume {
+    pub(super) fn root_id(&self) -> io::Result<u128> {
+        let id = self.handle.metadata()?.ino();
+        if id == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(id.into())
+    }
+
+    pub(super) fn file_id(&self, path: &Path) -> io::Result<u128> {
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let meta = open(self.handle.as_raw_fd(), name, false)?.metadata()?;
+        if !meta.is_file() || meta.dev() != self.device || meta.ino() == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(meta.ino().into())
+    }
+
     pub(super) fn open_verified(&self, directory: &Directory, node: &Node) -> io::Result<File> {
         let name = node.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let handle = open(directory.handle.as_raw_fd(), name, false)?;

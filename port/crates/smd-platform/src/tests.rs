@@ -2,10 +2,10 @@ use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-struct Fixture(PathBuf);
+pub(crate) struct Fixture(pub(crate) PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("smd-scan-{}-{id}", std::process::id()));
@@ -171,6 +171,28 @@ fn cancelled_and_invalid_scans_are_never_published() {
 }
 
 #[test]
+fn current_fingerprints_match_the_snapshot_and_detect_same_name_reuse() {
+    let f = Fixture::new();
+    let folder = f.0.join("folder");
+    let file = folder.join("data");
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, b"abc").unwrap();
+    let snapshot = indexed(&f.0, 2);
+    for node in &snapshot.entries {
+        assert_eq!(
+            fingerprint(&node.path).unwrap(),
+            (snapshot.volume_id.clone(), node.id)
+        );
+    }
+    let old = fingerprint(&file).unwrap();
+    fs::rename(&file, folder.join("previous")).unwrap();
+    fs::write(&file, b"abc").unwrap();
+    assert_ne!(fingerprint(&file).unwrap(), old);
+    assert!(fingerprint(&f.0.join(".ssh")).is_err());
+    assert!(fingerprint(&f.0.join("missing")).is_err());
+}
+
+#[test]
 fn sensitive_subtrees_are_skipped_and_never_appear_complete() {
     let f = Fixture::new();
     for sub in [".ssh", ".gnupg", ".dsh", "OneDrive", ".Trash-1000"] {
@@ -247,4 +269,6 @@ fn symlink_substitution_after_index_cannot_redirect_reads() {
     fs::rename(f.0.join("dir"), f.0.join("moved")).unwrap();
     symlink(f.0.join("moved"), f.0.join("dir")).unwrap();
     assert!(read_prefix(&tree, find(&tree, "dir/a"), 2).is_err());
+    assert!(fingerprint(&f.0.join("dir")).is_err());
+    assert!(fingerprint(&f.0.join("dir/a")).is_err());
 }

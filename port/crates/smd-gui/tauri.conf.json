@@ -8,8 +8,8 @@
       {
         "label": "main",
         "title": "SuckMyDisk",
-        "width": 900,
-        "height": 620,
+        "width": 1120,
+        "height": 760,
         "minWidth": 680,
         "minHeight": 520
       }
@@ -20,7 +20,12 @@
         {
           "identifier": "local-scan",
           "windows": ["main"],
-          "permissions": ["allow-scan", "allow-choose-folder"]
+          "permissions": [
+            "allow-scan", "allow-choose-folder", "allow-volumes", "allow-inspect-volume",
+            "allow-listing", "allow-records", "allow-preview", "allow-discard-preview",
+            "allow-confirm", "allow-cancel", "allow-set-demo", "allow-monitor",
+            "allow-check-update", "allow-refresh-events"
+          ]
         }
       ]
     }

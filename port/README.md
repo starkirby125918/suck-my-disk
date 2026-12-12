@@ -1,61 +1,173 @@
-# Read-only scanner prototype for Windows and Linux
+# Windows and Linux · 0.2.0-alpha.1
 
-**English** · [简体中文](README.zh-CN.md) · [Plan](../docs/porting-plan.md)
+**English** · [简体中文](README.zh-CN.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
 
-`0.1.0-alpha.1` has two independent entry points. Scan one explicit folder with `smd` in a terminal or select a folder in `smd-gui`. Both read directory entries and metadata only. Scanning leaves the target untouched. The desktop runtime may store its own UI cache.
+**Start with `smd-gui --demo` to explore synthetic data, or `smd things --root . --json` to inspect the current directory.** This fork shares one Rust engine between a standalone command line and a Tauri desktop app. The macOS app has its own implementation and release cycle.
 
-## Try a local build
+**This alpha can change data.** Scans and previews save local state. Execution can move files to the Trash, run a cache tool or permanently erase browser records. Use a test account and a disposable directory first. Keep backups of anything you cannot recreate.
 
-Extract the appropriate x86-64 preview into an empty directory. On Windows, run `smd-gui.exe` or `.\smd.exe scan . --json`. On Linux, run `./smd-gui` or `./smd scan . --json`. The GUI accepts a directory at startup or waits for a selection. Use the top right controls to switch language and theme. Press F5 to rescan. Local builds are unsigned and unpublished, with no installer or automatic updates.
+## Run a local build
 
-Headless Linux needs only the CLI archive. Run it as an ordinary user without a display server, session bus or interactive terminal. It requires no Node, GTK or WebKitGTK. The CLI preview was built on Debian 12 and dynamically links glibc and libgcc. The Linux GUI requires GTK 3, WebKitGTK 4.1 and a graphical session. The Windows GUI requires WebView2.
+Extract each x86-64 archive into its own empty directory. Run the commands below there as an ordinary user. These are local preview packages. They are unsigned and unpublished. No Windows installer is included.
 
-## Build from source
+| Target | Archive | Requirements |
+|---|---|---|
+| Windows | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
+| Linux CLI, including servers | `smd-linux-x64.tar.gz` | `smd` needs compatible glibc and system libraries. No desktop, GTK, WebKitGTK, Node, session bus or interactive terminal required. |
+| Linux desktop | `smd-gui-linux-x64.tar.gz` | `smd-gui` needs a graphical session, GTK 3 and WebKitGTK 4.1. Tray support depends on the desktop and its indicator libraries. |
 
-Start in `port/` in the repository. The workspace uses Rust edition 2024, tested with Windows Rust 1.100.0 MSVC and Linux Rust 1.100.1. Install the MSVC C++ build tools and Windows SDK on Windows or a C linker on Linux. See the additional [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for desktop builds. Default workspace members exclude the GUI.
+Debian 12 also supports separate amd64 `.deb` packages for `smd-cli` and `smd-gui`. They can coexist. Servers only need the CLI. The tray recommends `libayatana-appindicator3-1`. After building, run `bash packaging/debian.sh cli` or `bash packaging/debian.sh gui` in `port/` with `dpkg-dev`, `binutils` and Python 3.
 
-```sh
-cargo build --locked --release -p smd-cli
-cargo run --locked -p smd-cli -- scan ./crates --json
-cargo run --locked -p smd-gui -- ./crates
+### Windows PowerShell
+
+```powershell
+.\smd.exe --version
+.\smd.exe scan . --threads 4 --json
+.\smd.exe things --root . -v
+.\smd.exe reclaim --root . --dry-run --json
+.\smd-gui.exe --demo
 ```
 
-Use `smd scan --json -- <directory>` for names starting with a dash. Set `SMD_LANG=zh` or `SMD_LANG=en` to control CLI language. With `--json` the summary goes to stdout and diagnostics to stderr.
+### Headless Linux
+
+Run from the CLI directory. The subshell isolates environment changes. Redirect standard input to verify that no prompts are needed.
+
+```sh
+(
+  unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
+  export SMD_LANG=en
+  exec </dev/null
+  ./smd scan . --threads 4 --json
+  ./smd things --root . --json
+  ./smd reclaim --root . --dry-run --json
+  ./smd journal --root . --json
+)
+```
+
+### Desktop
+
+On Linux, start `./smd-gui --demo` in the GUI directory. On either platform omit `--demo` to choose a folder, or pass its path at launch. Browse the overview, categories, folder map, timeline and journal. Select items, inspect the preview, then decide in the native confirmation dialog. Use `F5` to rescan. Settings control language, theme, project inactivity and optional refresh.
+
+Automatic refresh is off by default. On the idle overview, the app can rescan changed subtrees, with periodic full scans. The watcher covers up to 256 directories including the root. Incomplete coverage, missed events or a partial index can force a full scan. External volumes require manual refresh. No background service catches up while the app is closed.
+
+## Command reference
+
+Use `smd --help` for syntax. Examples use `smd` on the search path. Replace it with `.\smd.exe` or `./smd` when running an extracted binary. Specify `--root <dir>` to keep reports, previews, history and journal on the same scope. Reports otherwise default to the current user's home directory. `SMD_LANG=zh` and `SMD_LANG=en` select the CLI language. For JSON, stdout contains the result and stderr carries diagnostics.
+
+| Command | Behavior |
+|---|---|
+| `scan <dir>... [--threads N]` | Requires at least one explicit directory. Accepts 1–64 workers. Use `scan --json -- <dir>` for a name beginning with a dash. Nested roots on the same volume are coalesced. |
+| `top [path] [-n N] [--rescan]` | Ranks direct children by allocated bytes. Defaults to 25 entries. A cached scan can be up to one hour old. |
+| `bench [dir] [--threads N]` | Times index construction. Defaults to 1, 4, 8 and 16 threads. Pass a directory to avoid the default `~/workspace`. |
+| `things [volume] [--days N] [--rescan] [-v]` | Generates a fresh report. Project inactivity defaults to 30 days. Recent output and weak rebuild evidence affect selection. |
+| `reclaim [volume] [--select 1,2] [--add 3] [--remove 4]` | Previews the chosen items. Numbers exclude guidance rows. Replace the defaults, then add, then remove. |
+| `hibernate <project>` | Previews eligible regenerable output for one project, including items you must review manually. Relative project paths are resolved from the scan root. |
+| `wake <project>` | Prints restore instructions from completed journal entries under that path. It runs no commands. |
+| `apps [--rescan]` | Lists recognized applications in scope. Coverage depends on the local layout. |
+| `uninstall <app> [--keep-app]` | Requires a unique supported match. A standalone AppImage can be sent to the Trash. Cache-only mode requires a verified cache. Use system tools for installed packages and Windows programs. |
+| `journal` | Shows the most recent 500 action records in the selected scope. |
+| `history` / `volumes` | Read daily samples or list recognized local volume roots. Use the positional volume argument to restrict `things` and `reclaim` to external-volume project and media rules. |
+| `update --check <bundle> [--stage <new-directory>]` | Checks a local update bundle. Explicit staging writes into a new directory without starting the program. |
+
+## Review, confirm and recover
+
+1. Start with `smd things --root <dir> -v`. Read the proposed action, its reason, warnings and restore information. A low file age or a matching video alone cannot establish that source material is disposable.
+2. Preview with `smd reclaim --root <dir> --dry-run --json`. For example, use `--select 2,5 --remove 5` only after checking the actual numbers. Numbered selection requires the same cached report, scope, language and days. To refresh, rerun the report and choose again.
+3. Inspect `items`, `warnings`, `planId` and `expiresAt`. Only after approval, repeat the same command and target with `--yes --plan <planId>`. Remove selection flags, `--dry-run`, `--threads` and `--rescan`. A plan expires after 10 minutes. Rescanning can invalidate it earlier. A bare `--yes` is rejected.
+4. Press `Ctrl+C` once to request cancellation. A second interrupt forces exit. Inspect `journal --root <dir>` for `done`, `skipped`, `failed`, `stopped` or `interrupted`. Check actual files and the Trash before retrying an interrupted operation. Earlier steps of a group may have completed.
+5. Restore files through the system Trash before it is emptied. On headless Linux preserve both the file and its `.trashinfo` record for a compatible restore tool. `wake` only displays rebuild advice. **Tool cleanup and browser erasure cannot be undone through the Trash.**
+
+### What can change
+
+- **Files.** The executor rescans and checks the selected targets, volume and file identities, Git state and process information. File and directory cleanup uses recycling, including rebuildable project output. Process checks can miss open handles. Close applications first. An unverifiable action may be skipped.
+- **Caches.** Direct tool execution is limited to verified Linux `bun` and `uv` adapters. They require the expected cache layout, a trusted binary and a working Landlock write boundary. Windows and unsupported tools provide guidance where no safe action is available.
+- **Browser profiles.** Close the browser and back up the profile. Some Chromium and Firefox family profiles support manual erasure of local history, cookies, form entries or Chromium download lists. Erasing cookies can sign you out. The reader limits candidate SQLite databases to 8 MiB. Only exact version and schema matches qualify. Tests used synthetic databases. Real profiles with extra tables, active journals, WAL or locks may receive guidance only. Preview each operation on the same database separately. No password or bookmark deletion is offered.
+- **Media and models.** Only a complete folder of at least 300 consecutively numbered PNG or baseline JPEG frames with at least 50 MB allocated can be selected for recycling. The scanner reads each candidate frame in full, up to 8 MiB per file, to check image structure and matching dimensions. It does not decode pixels. Gaps, EXIF, other files, links, subdirectories, tracked files or incomplete checks block the folder action. A video match is only a hint. Frames are never preselected. Back them up before choosing the folder. Model libraries default to guidance. Verified standalone GGUF files can be recycled manually.
+
+## Interpreting results
+
+`scan --json` returns a single summary for one root. Multiple inputs return a list of per-root summaries. `things --json` returns a report with `things[].items[]`. Field and action shapes follow the Swift model where possible. A full comparison against real macOS reports remains outstanding.
 
 | Field | Meaning |
 |---|---|
-| `files` / `unique_files` | Regular file names / distinct full file identities on the volume |
-| `directories` | Subdirectories visited, excluding the selected root |
-| `logical_bytes` | File length summed once per name |
-| `allocated_bytes` | Known allocation counted once per file identity, excluding directory overhead. Cloned and deduplicated extents can still overlap. This figure cannot predict savings from deletion |
-| `skipped` / `errors` | Deliberately excluded entries / failures to read or measure entries. Contents of inaccessible directories are unknown |
+| `files` / `unique_files` | Names of regular files and distinct file identities on this volume. |
+| `directories` | Detected directories below the root. An unreadable directory may be listed without its contents. |
+| `logical_bytes` / `allocated_bytes` | Length per name and known allocations per file identity, excluding directory overhead. Clones or shared extents can still overlap. |
+| `skipped` / `errors` | Intentional exclusions and read or measurement failures. |
 
-Exit code `0` means the scan finished under these rules, possibly with exclusions. `1` indicates a root or I/O error, `2` invalid arguments and `3` a partial summary with errors. This summary serves a different purpose from macOS `things --json`.
+A hard link can appear in several subtrees. Their sizes cannot simply be added. The preview currently reports `freed` as zero. Moving a file to the Trash leaves the allocation in use. A change in free space may also include other writers.
+
+Exit codes are `0` for success under the exclusion rules, `1` for runtime or I/O errors, `2` for invalid arguments, `3` for partial results or unfinished items, `4` for unsupported actions or rejected plans, and `130` for interruption. A partial scan can still emit valid JSON. Deliberately skipped links alone do not trigger `3`.
+
+## Local data and limits
+
+- **Storage.** The CLI and desktop share `smd.sqlite`, including snapshots, history, short-lived plans and action records. Linux uses `$XDG_STATE_HOME/smd-port` or `$HOME/.local/state/smd-port`. Windows uses `%LOCALAPPDATA%\smd-port`. An absolute `SMD_HOME` overrides the state location. It does **not** restrict the scan or redirect the Trash. Use a private local directory outside your test tree.
+- **Privacy.** Reports can read selected metadata and file headers, app manifests, profile databases and local activity timestamps. The state, journal and JSON can reveal paths, titles, restoration instructions and usage patterns. Redact exports. Back up the state with both programs closed, including SQLite sidecar files. Volume locks can live in the runtime or temporary directory. WebView preferences and caches are separate.
+- **Linux.** Requires [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) on Linux 5.6+ and `/proc/self/fd`. The scanner allows ext, XFS, Btrfs, F2FS, tmpfs, OverlayFS, FAT, exFAT and kernel ntfs3. Network shares and FUSE roots are unsupported. [Trash](https://specifications.freedesktop.org/trash/latest/) uses `$XDG_DATA_HOME/Trash` or `$HOME/.local/share/Trash` on the same volume, or a verified volume-local `.Trash/$uid` or `.Trash-$uid`. If unavailable, the move fails.
+- **Windows.** Scan local fixed or removable drives. Reparse points and offline or recall-marked objects are excluded. Recycling is limited to a desktop Shell on local fixed NTFS, with ordinary drive-letter paths below 260 UTF-16 code units. The Shell veto and outcome checks were tested with simulated callbacks. Actual recovery, disabled bins and quota limits still require isolated Windows tests.
+- **Both.** Scans stay on the selected volume and avoid following links. Protected paths, including `.ssh`, `.gnupg` and `.dsh`, are skipped. No privileged helper is installed. Index memory grows with entry count. Not every filesystem, native Wayland session, removable drive or distribution has been tested.
+
+## Offline updates
+
+A verification directory contains `release.json`, `release.json.sig`, `SHA256SUMS` and the appropriate archive. The checker verifies an Ed25519 signature, release metadata, hashes and archive layout. Builds without `SMD_UPDATE_PUBLIC_KEY` embedded at compile time refuse verification. Setting a runtime variable cannot supply trust. The CLI checks the CLI package on Linux. Use Settings in the GUI to check its own package.
+
+Example for a properly signed bundle in `./bundle`. The destination argument is optional. It must be a new directory under a private, writable parent outside the bundle. No download, automatic replacement or launch occurs.
+
+```sh
+smd update --check ./bundle --json
+smd update --check ./bundle --stage ./next-version --json
+```
+
+## Build from source
+
+Start in `port/` with Rust edition 2024 and a C/C++ toolchain for bundled SQLite. On Windows use the MSVC toolchain and Windows SDK. On Linux install a compiler, linker and build tools. The default Cargo workspace selection excludes the GUI.
+
+```sh
+cargo build --locked --release -p smd-cli
+cargo run --locked -p smd-cli -- scan ./crates --threads 4 --json
+cargo run --locked -p smd-cli -- things --root ./crates --json
+```
+
+Desktop builds also need the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On Debian, check `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `libxdo-dev`, `librsvg2-dev`, `libssl-dev` and `pkg-config`. Debian 12 runtime packages include [`libwebkit2gtk-4.1-0`](https://packages.debian.org/bookworm/libwebkit2gtk-4.1-0) and [`libayatana-appindicator3-1`](https://packages.debian.org/bookworm/libayatana-appindicator3-1).
+
+```sh
+cargo build --locked --release -p smd-gui
+cargo run --locked -p smd-gui -- --demo
+```
 
 ## Reproduce the checks
 
+Run in a disposable test account. Keep the synthetic root separate from the state and Trash directories. On Windows replace `target/release/smd` with `target/release/smd.exe`. Use Python 3.10+ and Node for the fixture scripts.
+
+**Headless checks.** Inspect dependencies and run the default workspace tests. The acceptance script uses temporary data and exercises real Linux file moves. The stress script creates and removes its own temporary tree, checks independent totals and hashes, and signals only its test subprocess.
+
 ```sh
-cargo fmt --all -- --check
 cargo test --locked
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
 cargo tree --locked -p smd-cli -e normal,build
+python fixtures/acceptance.py target/release/smd
+python fixtures/stress.py target/release/smd --files 100000 --threads 1 4 8
 ```
 
-Commands using `--workspace` require desktop development libraries. On Linux, also run `cargo test --locked -p smd-cli -- --include-ignored` as an ordinary user to check exit 3 for an unreadable subdirectory. Privileged accounts that bypass file permissions invalidate this negative test.
+On Linux also run `ldd target/release/smd` and `cargo test --locked -p smd-cli -- --include-ignored` as an ordinary user to exercise access denial without privilege overrides.
 
-Use Python 3 to create a fresh synthetic folder. The script refuses an existing directory. It creates a 2 MiB file, a hard link and a 3-byte file, then verifies content hashes and the hard link after scanning. The folder stays available for comparison in the GUI.
+**Desktop checks.** Workspace-wide checks require desktop development libraries. The Node tests simulate the browser bridge. Also run the GUI on the target desktop and compare `target/Studio` with the CLI. The sample script requires a new folder and leaves it for inspection.
 
 ```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+node --test fixtures/gui.test.js
 python fixtures/sample.py target/Studio target/release/smd
 cargo run --locked -p smd-gui -- target/Studio
 ```
 
-On Windows use `target/release/smd.exe` as the CLI path. The Python command on Linux may be `python3`. Expect 3 names, 2 unique files, 1 subdirectory and 4,194,307 logical bytes. Allocation varies by filesystem. To test headless operation, unset `DISPLAY`, `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS`, redirect stdin from `/dev/null` and check dynamic dependencies with `ldd target/release/smd` under an ordinary account.
+### One measurement during development
 
-## Scope and limits
+The 100,000-name fixture had 99,998 distinct files, 426 subdirectories and 143,759,131 logical bytes. On both platforms, all three worker counts matched the independent manifest, access denial returned `3`, interruption returned `130` and the original manifest remained unchanged.
 
-- Windows accepts fixed and removable local drives, rejects roots with reparse points, and skips reparse points, offline items and entries with recall flags. Linux needs usable `openat2` (Linux 5.6+) and `/proc/self/fd`. Roots on ext filesystems, XFS, Btrfs, F2FS, tmpfs and OverlayFS are accepted. Other types are rejected. Select a Linux directory under WSL. Both ports avoid following links and crossing mounts.
-- Bounded workers traverse the tree. Memory usage grows with the number of indexed entries. Concurrent changes can affect results. Test only local folders you have permission to read.
-- Tests covered Windows, a Debian 12 container with a virtual X11 display, a headless container and the CLI on Ubuntu WSL. Native Wayland, other volume types and distributions remain unverified. No daemon, index, rankings, recognizers, preview, removal or recycling yet.
-- The references are the [scan tests](../Packages/DiskCore/Tests/DiskCoreTests/DiskCoreTests.swift) and [CLI encoder](../Packages/DiskCore/Sources/smd/main.swift) at macOS baseline `7cd8dc8`. A real macOS report is still needed. Run `swift test` and `swift run smd things --json` with synthetic data under an isolated macOS 26 test account, then sanitize and check the output before validating compatibility. `SMD_HOME` isolates state only. It does not limit scan scope.
+| System | Allocated bytes | 1 / 4 / 8 workers, seconds | Highest sampled resident memory, bytes |
+|---|---:|---:|---:|
+| Windows 11 x64 | 5,412,640 | 31.4973 / 8.3439 / 5.8436 | 95,137,792 |
+| Debian 12 x64 container | 29,306,880 | 1.4405 / 1.0592 / 0.8556 | 76,615,680 |
+
+These single runs used optimized CLI builds before the update command was integrated. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only. See [test coverage](../docs/test-parity.md) for verification scope and gaps.

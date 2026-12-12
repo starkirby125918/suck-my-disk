@@ -1,0 +1,339 @@
+use super::*;
+
+mod ownership;
+#[cfg(any(windows, test))]
+mod registry;
+mod weights;
+pub(super) use weights::standalone;
+
+fn ollama(ctx: &Context<'_>, base: &Path) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut seen = HashSet::<String>::new();
+    let manifests = base.join("manifests");
+    for node in ctx
+        .below(&manifests)
+        .filter(|n| !n.is_dir && n.logical <= 1 << 20)
+    {
+        let Some(data) = ctx.read(node, 1 << 20) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&data) else {
+            continue;
+        };
+        let Some(layers) = json["layers"].as_array() else {
+            continue;
+        };
+        let mut bytes = 0u64;
+        for layer in layers {
+            let Some(digest) = layer["digest"]
+                .as_str()
+                .and_then(|s| s.strip_prefix("sha256:"))
+            else {
+                continue;
+            };
+            if digest.len() != 64
+                || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+                || !seen.insert(digest.into())
+            {
+                continue;
+            }
+            if let Some(blob) = ctx.node(&base.join("blobs").join(format!("sha256-{digest}")))
+                && !blob.is_dir
+            {
+                bytes = bytes.saturating_add(blob.bytes);
+            }
+        }
+        let Some(parent) = node.path.parent() else {
+            continue;
+        };
+        let mut label = format!("{}:{}", name(parent), name(&node.path));
+        if let Some(org) = parent.parent()
+            && org != manifests
+            && name(org) != "library"
+        {
+            label = format!("{}/{label}", name(org));
+        }
+        let mut row = item(
+            format!("ollama:{}", key(&node.path)),
+            label,
+            node,
+            ctx.t(
+                "共享层只计一次，请通过 Ollama 管理模型",
+                "Shared layers count once. Manage this model through Ollama.",
+            ),
+        );
+        row.bytes = bytes;
+        items.push(row);
+    }
+    items
+}
+
+pub(super) fn models(ctx: &Context<'_>) -> Vec<Thing> {
+    let mut out = Vec::new();
+    for dir in ctx.index.entries.iter().filter(|n| n.is_dir) {
+        let path = &dir.path;
+        let (id, title) = if path.ends_with(".ollama/models") {
+            ("ollama", "Ollama")
+        } else if path.ends_with("huggingface/hub") {
+            ("hf", "Hugging Face")
+        } else if path.ends_with("modelscope/hub") {
+            ("modelscope", "ModelScope")
+        } else if path.ends_with(".lmstudio/models") || path.ends_with(".cache/lm-studio/models") {
+            ("lms", "LM Studio")
+        } else {
+            continue;
+        };
+        if !ctx.visible(path) {
+            continue;
+        }
+        let items = if id == "ollama" {
+            ollama(ctx, path)
+        } else {
+            ctx.below(path)
+                .filter(|n| n.is_dir && n.bytes >= 100 * MB && ctx.visible(&n.path))
+                .filter_map(|n| {
+                    let rel = n.path.strip_prefix(path).ok()?;
+                    let label = match (id, rel.components().count()) {
+                        ("hf", 1) => name(&n.path)
+                            .strip_prefix("models--")
+                            .or_else(|| name(&n.path).strip_prefix("datasets--"))?
+                            .replace("--", "/"),
+                        ("lms" | "modelscope", 2) => rel.to_string_lossy().replace('\\', "/"),
+                        _ => return None,
+                    };
+                    let mut row=item(
+                        format!("{id}:{}", key(&n.path)),
+                        label,
+                        n,
+                        ctx.t(
+                            "通过对应模型工具管理，避免破坏共享分片",
+                            "Use the model manager to preserve shared shards",
+                        ),
+                    );
+                    if id=="lms" && !n.incomplete && !dir.incomplete
+                        && let Some(file)=ctx.below(&n.path).next()
+                        && standalone(ctx,file) {
+                        row.path=file.path.to_str().map(str::to_owned);
+                        row.bytes=file.bytes;
+                        row.app=Some(if cfg!(windows){"lm studio"}else{"lm-studio"}.into());
+                        row.reason=ctx.t("仅回收该目录内唯一的独立 GGUF 权重文件，保留模型目录","Move only the sole standalone GGUF file to the Trash. Keep the model folder.").into();
+                        ctx.trash(&mut row,file);
+                    }
+                    Some(row)
+                })
+                .collect()
+        };
+        if !items.is_empty() || dir.bytes >= 100 * MB {
+            out.push(thing(
+                "model",
+                format!("model:{id}:{}", key(path)),
+                title,
+                Some(path),
+                dir.bytes,
+                items,
+            ));
+        }
+    }
+    order(&mut out);
+    out
+}
+
+pub(super) fn system(ctx: &Context<'_>) -> Vec<Thing> {
+    let mut result = thing(
+        "system",
+        "system:coverage".into(),
+        ctx.t("扫描范围", "Scan coverage"),
+        Some(&ctx.index.root),
+        ctx.index.summary.allocated_bytes,
+        vec![],
+    );
+    let s = &ctx.index.summary;
+    result.detail = Some(format!(
+        "{} {} · {} {} · {} {}",
+        ctx.t("已访问目录", "Directories"),
+        s.directories,
+        ctx.t("已跳过", "Skipped"),
+        s.skipped,
+        ctx.t("错误", "Errors"),
+        s.errors
+    ));
+    let mut out = vec![result];
+    if ctx.index.volume_total > 0 {
+        let mut used = thing(
+            "system",
+            "system:volume".into(),
+            ctx.t("卷已用空间", "Volume space in use"),
+            None,
+            ctx.index.volume_total.saturating_sub(ctx.index.volume_free),
+            vec![],
+        );
+        used.detail = Some(
+            ctx.t(
+                "卷统计包含扫描范围以外的文件和文件系统开销",
+                "Volume totals include files outside the scan and filesystem overhead",
+            )
+            .into(),
+        );
+        out.push(used);
+    }
+    out
+}
+
+fn data_directory(path: &Path) -> bool {
+    path.parent().is_some_and(|p| {
+        p.ends_with(".config")
+            || p.ends_with("AppData/Roaming")
+            || p.ends_with("AppData/Local")
+            || p.ends_with(".var/app")
+    })
+}
+
+pub(super) fn app_data(ctx: &Context<'_>) -> Vec<Thing> {
+    let mut out = vec![];
+    for n in ctx.index.entries.iter().filter(|n| {
+        n.is_dir && n.bytes >= 1_000 * MB && data_directory(&n.path) && ctx.visible(&n.path)
+    }) {
+        if matches!(
+            name(&n.path),
+            "Programs" | "Microsoft" | "Google" | "Packages" | "Temp"
+        ) {
+            continue;
+        }
+        let advice = match name(&n.path) {
+            "Docker" | "docker-desktop" => ctx.t(
+                "请在 Docker 中查看构建缓存和镜像，保留虚拟磁盘",
+                "Review images and build caches in Docker. Keep the virtual disk.",
+            ),
+            "WeChat" | "Tencent" | "Weixin" => ctx.t(
+                "请在微信的存储空间设置中清理聊天附件",
+                "Manage attachments from WeChat storage settings",
+            ),
+            _ => ctx.t(
+                "通过应用的存储设置清理，保留配置与用户数据",
+                "Use the app's storage settings to preserve preferences and user data",
+            ),
+        };
+        let id = format!("appData:{}", key(&n.path));
+        let row = item(id.clone(), display(&n.path), n, advice);
+        out.push(thing(
+            "appData",
+            id,
+            display(&n.path),
+            Some(&n.path),
+            n.bytes,
+            vec![row],
+        ));
+    }
+    order(&mut out);
+    out
+}
+
+// Parse display metadata only. Desktop launchers can contain arbitrary commands.
+fn desktop_title(ctx: &Context<'_>, n: &Node) -> Option<String> {
+    let bytes = ctx.read(n, 64 << 10)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let fields: HashMap<_, _> = text
+        .lines()
+        .skip_while(|s| s.trim() != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|s| !s.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    if fields.get("Type") != Some(&"Application") || fields.get("Hidden") == Some(&"true") {
+        return None;
+    }
+    let title = if ctx.zh {
+        fields.get("Name[zh_CN]").or_else(|| fields.get("Name[zh]"))
+    } else {
+        None
+    }
+    .or_else(|| fields.get("Name"))?;
+    (!title.trim().is_empty() && !title.chars().any(char::is_control)).then(|| title.to_string())
+}
+
+pub(super) fn apps(ctx: &Context<'_>) -> Vec<Thing> {
+    let mut out = Vec::new();
+    let mut windows = BTreeMap::new();
+    for n in &ctx.index.entries {
+        let Some(parent) = n.path.parent() else {
+            continue;
+        };
+        if n.is_dir || !ctx.visible(&n.path) {
+            continue;
+        }
+        let (title, portable) = match ext(&n.path).as_str() {
+            "desktop" if parent.ends_with("share/applications") => {
+                let Some(title) = desktop_title(ctx, n) else {
+                    continue;
+                };
+                (title, false)
+            }
+            "appimage" => (display(&n.path), true),
+            "exe" => {
+                let Some(app) = parent
+                    .ancestors()
+                    .take_while(|p| p.starts_with(&ctx.index.root))
+                    .find(|p| {
+                        p.parent().is_some_and(|a| {
+                            a.ends_with("AppData/Local/Programs")
+                                || a.ends_with("Program Files")
+                                || a.ends_with("Program Files (x86)")
+                        })
+                    })
+                else {
+                    continue;
+                };
+                if let Some(dir) = ctx.node(app)
+                    && !name(app).eq_ignore_ascii_case("suckmydisk")
+                {
+                    windows.insert(app, dir);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if title.to_ascii_lowercase().starts_with("suckmydisk") {
+            continue;
+        }
+        let id = format!("apps:{}", key(&n.path));
+        let reason = if portable {
+            ctx.t(
+                "仅回收独立 AppImage，保留用户数据",
+                "Move only the standalone AppImage to the Trash. Keep user data.",
+            )
+        } else {
+            ctx.t(
+                "此文件为启动器，请通过原安装渠道卸载应用",
+                "This file is a launcher. Uninstall through the original package manager.",
+            )
+        };
+        let mut row = item(
+            format!("apps:uninstall:{}", key(&n.path)),
+            title.clone(),
+            n,
+            reason,
+        );
+        row.app = row.path.clone();
+        if portable {
+            ctx.trash(&mut row, n);
+        }
+        out.push(thing("app", id, title, Some(&n.path), n.bytes, vec![row]));
+    }
+    for (path, n) in windows {
+        let mut row=item(format!("apps:uninstall:{}",key(path)),display(path),n,ctx.t("在 Windows 设置的已安装应用中卸载，避免留下服务和共享组件","Uninstall from Installed apps in Windows Settings to handle services and shared components"));
+        row.app = row.path.clone();
+        out.push(thing(
+            "app",
+            format!("apps:{}", key(path)),
+            display(path),
+            Some(path),
+            n.bytes,
+            vec![row],
+        ));
+    }
+    #[cfg(windows)]
+    registry::decorate(ctx, &mut out, registry::entries(ctx));
+    ownership::attach(ctx, &mut out);
+    order(&mut out);
+    out
+}

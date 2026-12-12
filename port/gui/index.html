@@ -5,12 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SuckMyDisk</title>
   <link rel="stylesheet" href="style.css">
+  <script defer src="logic.js"></script>
+  <script defer src="demo.js"></script>
+  <script defer src="views.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
-  <header>
-    <div class="toolbar">
-      <svg class="logo" viewBox="0 0 40 40" fill="none" stroke-linecap="round" aria-hidden="true">
+  <aside>
+    <div class="brand">
+      <svg viewBox="0 0 40 40" fill="none" stroke-linecap="round" aria-hidden="true">
         <path stroke="#2587fa" stroke-width="6" d="M16 36A16 16 0 0 1 11 8"/>
         <path stroke="#f44766" stroke-width="5" d="M17 5A15 15 0 0 1 35 20"/>
         <path stroke="#f59e19" stroke-width="4" d="M34 25A13 13 0 0 1 12 28"/>
@@ -18,118 +21,17 @@
         <path stroke="#22afbd" stroke-width="3" d="M27 15A7 7 0 1 1 17 24Q15 18 21 19"/>
       </svg>
       <strong>SuckMyDisk</strong>
-      <span class="readonly">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5zM8.5 12l2.5 2.5 4.5-5"/>
-        </svg>
-        <span data-i18n="readOnly"></span>
-      </span>
-      <button id="language" class="plain">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/>
-        </svg>
-        <span data-i18n="language"></span>
-      </button>
-      <button id="theme" class="plain">
-        <svg id="moon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21 14a9.5 9.5 0 1 1-11-11 8 8 0 0 0 11 11Z"/>
-        </svg>
-        <svg id="sun" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>
-        </svg>
-      </button>
     </div>
-  </header>
+    <nav id="nav"></nav>
+    <footer id="preferences"></footer>
+  </aside>
   <main>
-    <div class="target">
-      <svg class="folder" viewBox="0 0 48 48" aria-hidden="true">
-        <path fill="#4676dc" d="M2 12q0-5 5-5h11l6 5h17q5 0 5 5v17q0 6-6 6H8q-6 0-6-6z"/>
-        <path fill="#e1eeff" d="M5 16h38v20H5z"/>
-        <rect x="2" y="19" width="44" height="22" rx="5" fill="#6daaff"/>
-      </svg>
-      <div class="location">
-        <h1 id="name" dir="auto"></h1>
-        <p id="root" dir="ltr"></p>
-      </div>
-      <button id="choose">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 19V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2M3 19l2-7h17l-2 7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>
-        </svg>
-        <span data-i18n="choose"></span>
-      </button>
-      <button id="rescan" class="primary">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M20 10a8.5 8.5 0 1 0-.7 7M20 4v6h-6"/>
-        </svg>
-        <span data-i18n="rescan"></span>
-      </button>
-    </div>
-    <section aria-live="polite" aria-atomic="true">
-      <div id="welcome" class="message" hidden>
-        <svg class="folder" viewBox="0 0 160 104" aria-hidden="true">
-          <circle cx="75" cy="51" r="50" fill="var(--track)"/>
-          <circle cx="22" cy="69" r="4" fill="#9a79ea"/>
-          <circle cx="137" cy="35" r="3" fill="#4bc8ba"/>
-          <path d="M29 19v12m-6-6h12m91 44v9m-4.5-4.5h9" stroke="#85b3ff" stroke-width="3" stroke-linecap="round"/>
-          <path fill="#3867d6" d="M32 39q0-9 9-9h20l8 8h33q9 0 9 9v31H32z"/>
-          <rect x="37" y="42" width="69" height="32" rx="4" fill="#d6e7ff"/>
-          <rect x="32" y="49" width="79" height="39" rx="9" fill="#6daaff"/>
-          <path d="m105 78 16 16" stroke="#3867d6" stroke-width="8" stroke-linecap="round"/>
-          <circle cx="92" cy="65" r="19" fill="#edf6ff" stroke="#3867d6" stroke-width="5"/>
-          <path d="M85 71v-5m7 5V59m7 12v-8" stroke="#5387f3" stroke-width="4" stroke-linecap="round"/>
-        </svg>
-        <h2 data-i18n="welcome"></h2>
-        <p data-i18n="guide"></p>
-        <button id="start" class="primary" data-i18n="choose"></button>
-      </div>
-      <div id="pending" class="message">
-        <span class="spinner" aria-hidden="true"></span>
-        <h2 id="activity"></h2>
-      </div>
-      <div id="failure" class="message" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"/><path d="M12 7v6m0 3v.4"/>
-        </svg>
-        <h2 data-i18n="failed"></h2>
-        <p id="reason"></p>
-        <p data-i18n="retry"></p>
-      </div>
-      <div id="results" hidden>
-        <div class="heading">
-          <h2 data-i18n="usage"></h2>
-          <span id="status"></span>
-          <time id="finished"></time>
-        </div>
-        <div class="sizes">
-          <div>
-            <h3 data-i18n="allocated"></h3>
-            <p class="size"><b id="allocated"></b> <span id="allocated-unit"></span></p>
-            <progress id="allocated-bar" max="10000" aria-hidden="true"></progress>
-            <p id="allocated-exact"></p>
-          </div>
-          <div>
-            <h3 data-i18n="logical"></h3>
-            <p class="size"><b id="logical"></b> <span id="logical-unit"></span></p>
-            <progress id="logical-bar" max="10000" aria-hidden="true"></progress>
-            <p id="logical-exact"></p>
-          </div>
-        </div>
-        <dl>
-          <div><dt data-i18n="files"></dt><dd id="files"></dd></div>
-          <div><dt data-i18n="unique_files"></dt><dd id="unique_files"></dd></div>
-          <div><dt data-i18n="directories"></dt><dd id="directories"></dd></div>
-          <div><dt data-i18n="skipped"></dt><dd id="skipped"></dd></div>
-          <div><dt data-i18n="errors"></dt><dd id="errors"></dd></div>
-        </dl>
-        <p id="warning" data-i18n="warning" hidden></p>
-      </div>
-    </section>
-    <p id="note" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.4"/>
-      </svg>
-      <span data-i18n="note"></span>
-    </p>
+    <header id="toolbar"></header>
+    <div id="stale" class="warning row" role="status" hidden></div>
+    <div id="alert" role="alert" hidden></div>
+    <div id="scroll"><article id="content"></article></div>
+    <div id="selection" hidden></div>
   </main>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
 </body>
 </html>
