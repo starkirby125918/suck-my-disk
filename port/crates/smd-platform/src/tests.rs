@@ -93,3 +93,158 @@ fn sparse_non_utf8_files_links_and_special_objects() {
         }
     );
 }
+
+fn indexed(root: &Path, threads: usize) -> Index {
+    index(root, threads, &AtomicBool::new(false)).unwrap()
+}
+
+fn find<'a>(index: &'a Index, name: &str) -> &'a Node {
+    let path = index.root.join(name);
+    index.entries.iter().find(|node| node.path == path).unwrap()
+}
+
+#[test]
+fn every_ancestor_counts_each_file_once_within_its_subtree() {
+    let f = Fixture::new();
+    for dir in ["parent/a/deep", "parent/b", "peer"] {
+        fs::create_dir_all(f.0.join(dir)).unwrap();
+    }
+    let file = f.0.join("parent/a/deep/file");
+    fs::write(&file, vec![1; 16384]).unwrap();
+    for name in ["parent/a/one", "parent/b/two", "peer/three"] {
+        fs::hard_link(&file, f.0.join(name)).unwrap();
+    }
+    let tree = indexed(&f.0, 4);
+    assert!(tree.root.is_absolute());
+    assert_eq!(tree.entries.len(), 9);
+    assert_eq!(tree.summary.directories, 5);
+    assert_eq!(tree.summary.files, 4);
+    assert_eq!(tree.summary.unique_files, 1);
+    assert_eq!(tree.summary.logical_bytes, 65536);
+    let leaf = find(&tree, "parent/a/deep/file");
+    assert_eq!(leaf.links, 4);
+    assert_eq!(leaf.id, find(&tree, "peer/three").id);
+    assert_eq!(tree.summary.allocated_bytes, leaf.bytes);
+    for dir in tree.entries.iter().filter(|n| n.is_dir) {
+        assert_eq!(dir.bytes, leaf.bytes);
+        assert!(!dir.incomplete);
+        assert!(dir.modified >= leaf.modified);
+    }
+    assert_eq!(find(&tree, "parent").logical, 49152);
+    assert_eq!(find(&tree, "parent/a").logical, 32768);
+    assert_eq!(find(&tree, "parent/b").logical, 16384);
+    assert!(read_prefix(&tree, leaf, 3).is_err());
+}
+
+#[test]
+fn parallel_results_have_deterministic_order_and_totals() {
+    let f = Fixture::new();
+    for i in 0..24 {
+        let dir = f.0.join(format!("group/{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file"), vec![1; i]).unwrap();
+    }
+    let serial = indexed(&f.0, 1);
+    let parallel = indexed(&f.0, 8);
+    assert_eq!(serial.entries, parallel.entries);
+    assert_eq!(serial.summary, parallel.summary);
+    assert_eq!(serial.volume_id, parallel.volume_id);
+    assert_eq!(serial.volume_total, parallel.volume_total);
+    assert!(serial.volume_total > 0);
+    assert!(serial.volume_free <= serial.volume_total);
+    assert!(volume_free(&f.0).unwrap() <= serial.volume_total);
+    assert_eq!(serial.summary.logical_bytes, 276);
+    assert!(serial.entries.windows(2).all(|w| w[0].path < w[1].path));
+}
+
+#[test]
+fn cancelled_and_invalid_scans_are_never_published() {
+    let f = Fixture::new();
+    assert_eq!(
+        index(&f.0, 4, &AtomicBool::new(true)).unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(
+        index(&f.0, 65, &AtomicBool::new(false)).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn sensitive_subtrees_are_skipped_and_never_appear_complete() {
+    let f = Fixture::new();
+    for sub in [".ssh", ".gnupg", ".dsh", "OneDrive", ".Trash-1000"] {
+        let dir = f.0.join("project/src").join(sub);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("opaque"), b"x").unwrap();
+        assert_eq!(
+            scan(&dir).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    fs::create_dir(f.0.join("project/.git")).unwrap();
+    let tree = indexed(&f.0, 2);
+    assert_eq!(tree.summary.skipped, 5);
+    assert_eq!(tree.summary.errors, 0);
+    assert_eq!(tree.summary.files, 0);
+    assert!(find(&tree, "project/src").incomplete);
+    assert!(find(&tree, "project").incomplete);
+    assert!(!find(&tree, "project/.git").incomplete);
+}
+
+#[test]
+fn header_reads_are_bounded_and_reject_replacements_and_new_hard_links() {
+    let f = Fixture::new();
+    let file = f.0.join("dir/data");
+    fs::create_dir(f.0.join("dir")).unwrap();
+    fs::write(&file, b"abcdefgh").unwrap();
+    let tree = indexed(&f.0, 1);
+    let node = find(&tree, "dir/data");
+    assert_eq!(read_prefix(&tree, node, 3).unwrap(), b"abc");
+    assert_eq!(read_prefix(&tree, node, 30).unwrap(), b"abcdefgh");
+    assert!(read_prefix(&tree, node, usize::MAX).is_err());
+    assert!(read_prefix(&tree, find(&tree, "dir"), 3).is_err());
+    let mut wrong = tree.clone();
+    wrong.volume_id.push('!');
+    assert!(read_prefix(&wrong, node, 3).is_err());
+    let mut forged = node.clone();
+    forged.path = f.0.join("../elsewhere");
+    assert!(read_prefix(&tree, &forged, 3).is_err());
+    fs::hard_link(&file, f.0.join("alias")).unwrap();
+    assert!(read_prefix(&tree, node, 3).is_err());
+    fs::rename(&file, f.0.join("previous")).unwrap();
+    fs::write(&file, b"12345678").unwrap();
+    assert!(read_prefix(&tree, node, 3).is_err());
+}
+
+#[test]
+fn deep_unicode_tree_retains_long_paths_and_subtree_totals() {
+    let f = Fixture::new();
+    let mut path = f.0.clone();
+    for _ in 0..25 {
+        path.push("long folder 名称");
+    }
+    fs::create_dir_all(&path).unwrap();
+    let file = path.join("文档");
+    fs::write(&file, b"xyz").unwrap();
+    let tree = indexed(&f.0, 3);
+    assert_eq!(tree.summary.errors, 0);
+    assert_eq!(tree.summary.directories, 25);
+    assert_eq!(tree.entries.len(), 26);
+    assert!(tree.entries.iter().all(|e| e.logical == 3));
+    let node = tree.entries.iter().find(|e| e.path == file).unwrap();
+    assert_eq!(read_prefix(&tree, node, 2).unwrap(), b"xy");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn symlink_substitution_after_index_cannot_redirect_reads() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    fs::create_dir(f.0.join("dir")).unwrap();
+    fs::write(f.0.join("dir/a"), b"before").unwrap();
+    let tree = indexed(&f.0, 1);
+    fs::rename(f.0.join("dir"), f.0.join("moved")).unwrap();
+    symlink(f.0.join("moved"), f.0.join("dir")).unwrap();
+    assert!(read_prefix(&tree, find(&tree, "dir/a"), 2).is_err());
+}

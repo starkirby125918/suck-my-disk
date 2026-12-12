@@ -1,4 +1,5 @@
-use super::{Directory, Entry};
+use super::{Directory, Space};
+use smd_core::Node;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::{
@@ -12,12 +13,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo,
-    GetDriveTypeW, GetFileInformationByHandleEx,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandleEx, GetLogicalDrives,
 };
-use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
 
 pub(super) struct Volume {
     serial: u64,
+    root: PathBuf,
     // Hold the selected path's ancestors without delete sharing during traversal.
     _ancestors: Vec<File>,
 }
@@ -92,7 +94,7 @@ fn local_path(path: &Path) -> io::Result<PathBuf> {
     let unsupported = || {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            "select a directory on a local fixed disk",
+            "select a directory on a local disk",
         )
     };
     let Some(Component::Prefix(prefix)) = absolute.components().next() else {
@@ -111,71 +113,183 @@ fn local_path(path: &Path) -> io::Result<PathBuf> {
     let root = path.ancestors().last().ok_or_else(unsupported)?;
     let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: wide is NUL-terminated and valid throughout the call.
-    if unsafe { GetDriveTypeW(wide.as_ptr()) } != DRIVE_FIXED {
+    if !matches!(
+        unsafe { GetDriveTypeW(wide.as_ptr()) },
+        DRIVE_FIXED | DRIVE_REMOVABLE
+    ) {
         return Err(unsupported());
     }
     Ok(path)
 }
 
-pub(super) fn open_root(root: &Path) -> io::Result<(Volume, Directory)> {
+fn open_directory(path: &Path) -> io::Result<File> {
+    if excluded(fs::symlink_metadata(path)?.file_attributes()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scan root contains a reparse point or offline entry",
+        ));
+    }
+    let file = open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_dir() || excluded(meta.file_attributes()) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "expected a local directory",
+        ));
+    }
+    Ok(file)
+}
+
+pub(super) fn open_root(root: &Path) -> io::Result<Volume> {
     let path = local_path(root)?;
     let mut ancestors = Vec::new();
-    let components = path.ancestors().collect::<Vec<_>>();
-    for &part in components.iter().rev() {
-        if excluded(fs::symlink_metadata(part)?.file_attributes()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "scan root contains a reparse point or offline entry",
-            ));
-        }
-        let file = open(part)?;
-        let meta = file.metadata()?;
-        if !meta.is_dir() || excluded(meta.file_attributes()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a local directory",
-            ));
-        }
-        ancestors.push(file);
+    for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        ancestors.push(open_directory(part)?);
     }
-    let handle = ancestors.pop().ok_or(io::ErrorKind::InvalidInput)?;
-    let volume = Volume {
-        serial: identity(&handle)?.VolumeSerialNumber,
+    let serial = identity(ancestors.last().ok_or(io::ErrorKind::InvalidInput)?)?.VolumeSerialNumber;
+    Ok(Volume {
+        serial,
+        root: path,
         _ancestors: ancestors,
-    };
-    let entries = fs::read_dir(path)?;
-    Ok((volume, Directory { entries, handle }))
+    })
 }
 
 impl Volume {
-    pub(super) fn inspect(&self, _parent: &File, entry: fs::DirEntry) -> io::Result<Entry> {
-        if excluded(entry.metadata()?.file_attributes()) {
-            return Ok(Entry::Skip);
+    pub(super) fn open_verified(&self, _directory: &Directory, node: &Node) -> io::Result<File> {
+        let path = local_path(&node.path)?;
+        if excluded(fs::symlink_metadata(&path)?.file_attributes()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let path = entry.path();
-        let handle = open(&path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+            .open(path)?;
+        let meta = file.metadata()?;
+        let id = identity(&file)?;
+        if excluded(meta.file_attributes())
+            || !meta.is_file()
+            || id.VolumeSerialNumber != self.serial
+            || u128::from_le_bytes(id.FileId.Identifier) != node.id
+            || sizes(&file)?.NumberOfLinks != 1
+            || meta.len() != node.logical
+            || (meta.last_write_time() / 10_000_000) as i64 - 11_644_473_600 != node.modified
+        {
+            return Err(io::Error::other("file changed since scan"));
+        }
+        Ok(file)
+    }
+
+    pub(super) fn space(&self) -> io::Result<Space> {
+        let path: Vec<u16> = self.root.as_os_str().encode_wide().chain([0]).collect();
+        let (mut total, mut free) = (0, 0);
+        // SAFETY: path is NUL-terminated and both u64 output pointers are valid.
+        if unsafe {
+            GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Space {
+            total,
+            free,
+            id: format!("windows:{:016x}", self.serial),
+        })
+    }
+
+    pub(super) fn directory(&self, path: &Path, expected: Option<u128>) -> io::Result<Directory> {
+        let path = local_path(path)?;
+        let mut parents = Vec::new();
+        let mut child = path
+            .ancestors()
+            .take_while(|p| *p != self.root)
+            .collect::<Vec<_>>();
+        if !path.starts_with(&self.root) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        while let Some(part) = child.pop() {
+            parents.push(open_directory(part)?);
+        }
+        let handle = match parents.pop() {
+            Some(file) => file,
+            None => self
+                ._ancestors
+                .last()
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .try_clone()?,
+        };
+        let id = identity(&handle)?;
+        if id.VolumeSerialNumber != self.serial
+            || expected.is_some_and(|actual| actual != u128::from_le_bytes(id.FileId.Identifier))
+        {
+            return Err(io::Error::other("directory changed while scanning"));
+        }
+        let entries = fs::read_dir(path)?;
+        Ok(Directory {
+            entries,
+            handle,
+            _parents: parents,
+        })
+    }
+
+    pub(super) fn inspect(
+        &self,
+        _parent: &File,
+        entry: fs::DirEntry,
+        path: PathBuf,
+    ) -> io::Result<Option<Node>> {
+        if excluded(entry.metadata()?.file_attributes()) {
+            return Ok(None);
+        }
+        // entry.path() is verbatim. The public index uses the caller's native
+        // absolute prefix so paths compare with ordinary user-selected roots.
+        let handle = open(&entry.path())?;
         let meta = handle.metadata()?;
-        if excluded(meta.file_attributes()) {
-            return Ok(Entry::Skip);
+        if excluded(meta.file_attributes()) || !(meta.is_file() || meta.is_dir()) {
+            return Ok(None);
         }
         let id = identity(&handle)?;
         if id.VolumeSerialNumber != self.serial {
-            return Ok(Entry::Skip);
-        }
-        if meta.is_dir() {
-            let entries = fs::read_dir(path)?;
-            return Ok(Entry::Directory(Box::new(Directory { entries, handle })));
-        }
-        if !meta.is_file() {
-            return Ok(Entry::Skip);
+            return Ok(None);
         }
         let sizes = sizes(&handle)?;
-        Ok(Entry::File {
+        if sizes.NumberOfLinks == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing link count",
+            ));
+        }
+        Ok(Some(Node {
+            path,
+            is_dir: meta.is_dir(),
             id: u128::from_le_bytes(id.FileId.Identifier),
-            logical: sizes.EndOfFile as u64,
-            allocated: sizes.AllocationSize as u64,
-        })
+            logical: if meta.is_dir() {
+                0
+            } else {
+                sizes.EndOfFile as u64
+            },
+            bytes: if meta.is_dir() {
+                0
+            } else {
+                sizes.AllocationSize as u64
+            },
+            // FILETIME counts 100 ns periods from 1601-01-01 UTC.
+            modified: (meta.last_write_time() / 10_000_000) as i64 - 11_644_473_600,
+            links: u64::from(sizes.NumberOfLinks),
+            incomplete: false,
+        }))
     }
+}
+
+/// Local fixed and removable volumes with drive letters. Omit unavailable media.
+pub fn volumes() -> Vec<PathBuf> {
+    // SAFETY: GetLogicalDrives takes no arguments.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| PathBuf::from(format!("{}:\\", char::from(b'A' + i))))
+        .filter(|p| open_root(p).and_then(|v| v.space()).is_ok())
+        .collect()
 }
 
 #[cfg(test)]

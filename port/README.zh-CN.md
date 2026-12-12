@@ -55,7 +55,7 @@ Windows 将上面的 CLI 路径改为 `target/release/smd.exe`。Linux 的 Pytho
 
 ## 范围和限制
 
-- Windows 仅接受本地固定盘，拒绝重解析点根，跳过重解析点及离线、召回标记项。Linux 依赖可用的 `openat2`（Linux 5.6+）和 `/proc/self/fd`。当前接受 ext 系列、XFS、Btrfs、F2FS、tmpfs 和 OverlayFS，拒绝其他类型的根。WSL 请选 Linux 内部目录。两端不跟随链接，不跨挂载点。
-- 使用单线程遍历，去重内存随不同文件数增长，深目录可能触及句柄上限。目录在扫描期间变化会影响结果。仅在自己有权读取的本地目录试用。
+- Windows 可扫描本地固定盘和可移动盘，拒绝重解析点根，跳过重解析点及离线、召回标记项。Linux 依赖可用的 `openat2`（Linux 5.6+）和 `/proc/self/fd`。当前接受 ext 系列、XFS、Btrfs、F2FS、tmpfs 和 OverlayFS，拒绝其他类型的根。WSL 请选 Linux 内部目录。两端不跟随链接，不跨挂载点。
+- 使用有界的并发遍历，内存用量随索引条目数增长。目录在扫描期间变化会影响结果。仅在自己有权读取的本地目录试用。
 - 仅验证 Windows、Debian 12 容器的 X11 虚拟显示、无桌面容器及 Ubuntu WSL 的 CLI。未验证原生 Wayland、全部卷类型或发行版。没有常驻服务、索引、排行、识别、预演、删除或回收功能。
 - 样本依据为 macOS 基线 `7cd8dc8` 的 [扫描测试](../Packages/DiskCore/Tests/DiskCoreTests/DiskCoreTests.swift) 与 [CLI 编码](../Packages/DiskCore/Sources/smd/main.swift)。尚未取得真实 macOS 报告，后续须在隔离的 macOS 26 测试账号中以合成数据运行 `swift test` 和 `swift run smd things --json`，核对脱敏样本后再验证兼容性。`SMD_HOME` 只隔离状态，不限制扫描范围。

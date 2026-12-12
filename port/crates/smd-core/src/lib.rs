@@ -2,6 +2,37 @@
 
 use serde::Serialize;
 use std::collections::HashSet;
+use std::path::PathBuf;
+
+/// One native path. Never reconstruct a path for an operation from its display text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    /// File allocation, or the unique allocations reachable in this subtree.
+    /// Two sibling trees can both contain a link to the same file.
+    pub bytes: u64,
+    /// Apparent bytes by name, including each hard link.
+    pub logical: u64,
+    /// Latest modification in this subtree, in Unix seconds.
+    pub modified: i64,
+    /// Only meaningful on the originating volume.
+    pub id: u128,
+    pub links: u64,
+    /// Some descendants were excluded, unreadable, or could not be accounted for.
+    pub incomplete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Index {
+    pub root: PathBuf,
+    pub summary: Summary,
+    /// Sorted by native path. The root is represented by the summary alone.
+    pub entries: Vec<Node>,
+    pub volume_total: u64,
+    pub volume_free: u64,
+    pub volume_id: String,
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Summary {
