@@ -1,22 +1,30 @@
-# Windows and Linux · 0.2.0-alpha.1
+# Windows and Linux · 0.3.0-beta.1
 
 **English** · [简体中文](README.zh-CN.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
 
 **Start with `smd-gui --demo` to explore synthetic data, or `smd things --root . --json` to inspect the current directory.** This fork shares one Rust engine between a standalone command line and a Tauri desktop app. The macOS app has its own implementation and release cycle.
 
-**This alpha can change data.** Scans and previews save local state. Execution can move files to the Trash, run a cache tool or permanently erase browser records. Use a test account and a disposable directory first. Keep backups of anything you cannot recreate.
+**This beta can change data.** Scans and previews save local state. Execution can move files to the Trash, run a cache tool or permanently erase browser records. Use a test account and a disposable directory first. Keep backups of anything you cannot recreate. See the [test comparison](../docs/test-parity.md) for remaining differences from macOS.
 
 ## Run a local build
 
-Extract each x86-64 archive into its own empty directory. Run the commands below there as an ordinary user. These are local preview packages. They are unsigned and unpublished. No Windows installer is included.
+These x86-64 beta builds are local, unsigned and unpublished. Extract each portable archive into its own empty directory and run the examples there as a regular user.
 
-| Target | Archive | Requirements |
+| Target | Package | Requirements |
 |---|---|---|
-| Windows | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
+| Windows portable | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
+| Windows CLI installer | `smd-cli-0.3.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
+| Windows desktop installer | `smd-gui-0.3.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
 | Linux CLI, including servers | `smd-linux-x64.tar.gz` | `smd` needs compatible glibc and system libraries. No desktop, GTK, WebKitGTK, Node, session bus or interactive terminal required. |
 | Linux desktop | `smd-gui-linux-x64.tar.gz` | `smd-gui` needs a graphical session, GTK 3 and WebKitGTK 4.1. Tray support depends on the desktop and its indicator libraries. |
 
-Debian 12 also supports separate amd64 `.deb` packages for `smd-cli` and `smd-gui`. They can coexist. Servers only need the CLI. The tray recommends `libayatana-appindicator3-1`. After building, run `bash packaging/debian.sh cli` or `bash packaging/debian.sh gui` in `port/` with `dpkg-dev`, `binutils` and Python 3.
+Debian 12 offers `smd-cli` and `smd-gui` as separate amd64 `.deb` packages. They can coexist. Servers only need the CLI. For tray support, install `libayatana-appindicator3-1`. From `port/` after building, run `bash packaging/debian.sh cli` or `bash packaging/debian.sh gui` with `dpkg-dev`, `binutils` and Python 3.
+
+### Install on Windows
+
+Close the component you are upgrading. Run its setup and choose English or Simplified Chinese. The two components can coexist under `%LOCALAPPDATA%\Programs\SuckMyDisk` in `CLI` and `GUI`. Each gets a Start menu shortcut. The CLI shortcut opens a prompt with help. Setup leaves `PATH` unchanged. You can also run `& "$env:LOCALAPPDATA\Programs\SuckMyDisk\CLI\smd.exe" --help` in PowerShell.
+
+If WebView2 is missing, GUI setup stops. Install the Evergreen x64 runtime from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) and retry. The installers do not download it. Uninstall the components separately in Installed apps. Local reports and recovery records remain. Setup was exercised in isolated Wine with simulated runtime detection. Native Windows installation and upgrade validation are pending.
 
 ### Windows PowerShell
 
@@ -46,7 +54,11 @@ Run from the CLI directory. The subshell isolates environment changes. Redirect 
 
 ### Desktop
 
-On Linux, start `./smd-gui --demo` in the GUI directory. On either platform omit `--demo` to choose a folder, or pass its path at launch. Browse the overview, categories, folder map, timeline and journal. Select items, inspect the preview, then decide in the native confirmation dialog. Use `F5` to rescan. Settings control language, theme, project inactivity and optional refresh.
+On Linux, run `./smd-gui --demo` from the desktop package. The demo uses synthetic data for scanning, cleanup and recovery. On both platforms, launching without arguments lets you select a folder, your home directory or one of eight recent folders. Choosing an entry verifies that the original folder and volume still match. Passing a directory at startup starts its scan. The progress window shows observed file counts and allocated bytes. Press `F5` to rescan.
+
+Browse categories, the disk map and timeline. Select actions, review the affected paths and acknowledge irreversible actions before the native confirmation. Open the journal without a scan by choosing a folder. On Windows, Apps can open Installed apps for system-managed software. The journal opens the Recycle Bin. On supported desktops the tray shows free space and reopens the window.
+
+**Request program exit.** In Projects, select an eligible artifact under `.venv`, `venv`, `node_modules`, `target` or `.build`. Only a single verified executable inside that folder, owned by the current user, is eligible. Save your work before checking its full path and PID in the native dialog. Only an explicit request can send `WM_CLOSE` on Windows or `SIGTERM` on Linux. A program may ignore the request or exit with unsaved changes. The app rescans and requires a new preview. It never force-kills the program or retries cleanup automatically.
 
 Automatic refresh is off by default. On the idle overview, the app can rescan changed subtrees, with periodic full scans. The watcher covers up to 256 directories including the root. Incomplete coverage, missed events or a partial index can force a full scan. External volumes require manual refresh. No background service catches up while the app is closed.
 
@@ -65,7 +77,8 @@ Use `smd --help` for syntax. Examples use `smd` on the search path. Replace it w
 | `wake <project>` | Prints restore instructions from completed journal entries under that path. It runs no commands. |
 | `apps [--rescan]` | Lists recognized applications in scope. Coverage depends on the local layout. |
 | `uninstall <app> [--keep-app]` | Requires a unique supported match. A standalone AppImage can be sent to the Trash. Cache-only mode requires a verified cache. Use system tools for installed packages and Windows programs. |
-| `journal` | Shows the most recent 500 action records in the selected scope. |
+| `journal` | Shows up to 500 recent actions in the selected scope, including available recovery IDs. |
+| `restore <id>` | Previews restoration to the original location from a Linux journal receipt. Reusing a path or a cleanup plan ID is not supported. |
 | `history` / `volumes` | Read daily samples or list recognized local volume roots. Use the positional volume argument to restrict `things` and `reclaim` to external-volume project and media rules. |
 | `update --check <bundle> [--stage <new-directory>]` | Checks a local update bundle. Explicit staging writes into a new directory without starting the program. |
 
@@ -74,13 +87,21 @@ Use `smd --help` for syntax. Examples use `smd` on the search path. Replace it w
 1. Start with `smd things --root <dir> -v`. Read the proposed action, its reason, warnings and restore information. A low file age or a matching video alone cannot establish that source material is disposable.
 2. Preview with `smd reclaim --root <dir> --dry-run --json`. For example, use `--select 2,5 --remove 5` only after checking the actual numbers. Numbered selection requires the same cached report, scope, language and days. To refresh, rerun the report and choose again.
 3. Inspect `items`, `warnings`, `planId` and `expiresAt`. Only after approval, repeat the same command and target with `--yes --plan <planId>`. Remove selection flags, `--dry-run`, `--threads` and `--rescan`. A plan expires after 10 minutes. Rescanning can invalidate it earlier. A bare `--yes` is rejected.
-4. Press `Ctrl+C` once to request cancellation. A second interrupt forces exit. Inspect `journal --root <dir>` for `done`, `skipped`, `failed`, `stopped` or `interrupted`. Check actual files and the Trash before retrying an interrupted operation. Earlier steps of a group may have completed.
-5. Restore files through the system Trash before it is emptied. On headless Linux preserve both the file and its `.trashinfo` record for a compatible restore tool. `wake` only displays rebuild advice. **Tool cleanup and browser erasure cannot be undone through the Trash.**
+4. Press `Ctrl+C` once to request cancellation. A second interrupt forces exit. Inspect `journal --root <dir>` for `done`, `skipped`, `failed`, `stopped`, `interrupted` or `review`. Earlier steps can remain complete. If a move returns `review`, inspect the original location and Trash manually. Do not retry it.
+5. Before emptying the Trash, check the journal for a recovery ID. If no receipt is available, use the system Trash. `wake` displays rebuild advice only. **Tool cleanup and browser erasure cannot be undone through the Trash.**
+
+### Restore on Linux, including headless servers
+
+1. Run `smd journal --root <dir> --json` for the original scan root. Under `recoveries[]`, find the matching path with `restored` set to false and copy its `id`.
+2. Run `smd restore <id> --root <dir> --json` and verify `recovery.path`, `planId` and `expiresAt`. Keep the original root, user account and state directory.
+3. Only after approval, run `smd restore <id> --root <dir> --yes --plan <planId>` with this specific restore preview. The single-use plan expires after ten minutes. Check the destination and journal afterward.
+
+Alternatively, select Restore to original location in the desktop journal and check the native prompt. A conflicting destination, a changed parent or modified Trash files can block restoration. The app will not recreate a missing parent or overwrite any entry. Keep the payload and `.trashinfo` together. Some items, such as externally linked files, may require manual recovery. Windows recovery uses the system Recycle Bin.
 
 ### What can change
 
 - **Files.** The executor rescans and checks the selected targets, volume and file identities, Git state and process information. File and directory cleanup uses recycling, including rebuildable project output. Process checks can miss open handles. Close applications first. An unverifiable action may be skipped.
-- **Caches.** Direct tool execution is limited to verified Linux `bun` and `uv` adapters. They require the expected cache layout, a trusted binary and a working Landlock write boundary. Windows and unsupported tools provide guidance where no safe action is available.
+- **Caches.** Direct tool execution is limited to verified Linux `bun` and `uv` adapters with a trusted executable, expected cache layout and enforced Landlock write limits. If Bun is confirmed absent, a home scan may offer manual recycling of the verified, unshared default `.bun/install/cache`. Custom paths, unknown layouts or a tool that appears after preview block this fallback. It is never preselected.
 - **Browser profiles.** Close the browser and back up the profile. Some Chromium and Firefox family profiles support manual erasure of local history, cookies, form entries or Chromium download lists. Erasing cookies can sign you out. The reader limits candidate SQLite databases to 8 MiB. Only exact version and schema matches qualify. Tests used synthetic databases. Real profiles with extra tables, active journals, WAL or locks may receive guidance only. Preview each operation on the same database separately. No password or bookmark deletion is offered.
 - **Media and models.** Only a complete folder of at least 300 consecutively numbered PNG or baseline JPEG frames with at least 50 MB allocated can be selected for recycling. The scanner reads each candidate frame in full, up to 8 MiB per file, to check image structure and matching dimensions. It does not decode pixels. Gaps, EXIF, other files, links, subdirectories, tracked files or incomplete checks block the folder action. A video match is only a hint. Frames are never preselected. Back them up before choosing the folder. Model libraries default to guidance. Verified standalone GGUF files can be recycled manually.
 
@@ -95,21 +116,21 @@ Use `smd --help` for syntax. Examples use `smd` on the search path. Replace it w
 | `logical_bytes` / `allocated_bytes` | Length per name and known allocations per file identity, excluding directory overhead. Clones or shared extents can still overlap. |
 | `skipped` / `errors` | Intentional exclusions and read or measurement failures. |
 
-A hard link can appear in several subtrees. Their sizes cannot simply be added. The preview currently reports `freed` as zero. Moving a file to the Trash leaves the allocation in use. A change in free space may also include other writers.
+A hard link can appear in several subtrees. Avoid adding their sizes. The preview's `recycledBytes` counts each allocation moving to the Trash once. `linkedBytes` is the portion with remaining links outside the selection, already included in that total. `freed` is the conservative estimate of immediate savings, currently zero. Other writers can also change free space.
 
 Exit codes are `0` for success under the exclusion rules, `1` for runtime or I/O errors, `2` for invalid arguments, `3` for partial results or unfinished items, `4` for unsupported actions or rejected plans, and `130` for interruption. A partial scan can still emit valid JSON. Deliberately skipped links alone do not trigger `3`.
 
 ## Local data and limits
 
-- **Storage.** The CLI and desktop share `smd.sqlite`, including snapshots, history, short-lived plans and action records. Linux uses `$XDG_STATE_HOME/smd-port` or `$HOME/.local/state/smd-port`. Windows uses `%LOCALAPPDATA%\smd-port`. An absolute `SMD_HOME` overrides the state location. It does **not** restrict the scan or redirect the Trash. Use a private local directory outside your test tree.
-- **Privacy.** Reports can read selected metadata and file headers, app manifests, profile databases and local activity timestamps. The state, journal and JSON can reveal paths, titles, restoration instructions and usage patterns. Redact exports. Back up the state with both programs closed, including SQLite sidecar files. Volume locks can live in the runtime or temporary directory. WebView preferences and caches are separate.
+- **Storage.** The CLI and desktop share `smd.sqlite`, including snapshots, history, short-lived plans, recent folders, recovery receipts and action records. Linux uses `$XDG_STATE_HOME/smd-port` or `$HOME/.local/state/smd-port`. Windows uses `%LOCALAPPDATA%\smd-port`. An absolute `SMD_HOME` overrides the state location. It does **not** restrict the scan or redirect the Trash. Use a private local directory outside your test tree.
+- **Privacy.** Reports can read selected metadata and file headers, app manifests, profile databases and local activity timestamps. The state, journal and JSON can reveal paths, titles, restoration instructions and usage patterns. Redact exports. Back up the state with both programs closed, including SQLite sidecar files. Volume locks can live in the runtime or temporary directory. WebView preferences and caches are separate. Clear recent folder shortcuts in desktop Settings to hide those entries while preserving files, reports, history and receipts. Exit requests check local process identities. Linux recycling and recovery may read an entire file or directory to check its contents.
 - **Linux.** Requires [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) on Linux 5.6+ and `/proc/self/fd`. The scanner allows ext, XFS, Btrfs, F2FS, tmpfs, OverlayFS, FAT, exFAT and kernel ntfs3. Network shares and FUSE roots are unsupported. [Trash](https://specifications.freedesktop.org/trash/latest/) uses `$XDG_DATA_HOME/Trash` or `$HOME/.local/share/Trash` on the same volume, or a verified volume-local `.Trash/$uid` or `.Trash-$uid`. If unavailable, the move fails.
 - **Windows.** Scan local fixed or removable drives. Reparse points and offline or recall-marked objects are excluded. Recycling is limited to a desktop Shell on local fixed NTFS, with ordinary drive-letter paths below 260 UTF-16 code units. The Shell veto and outcome checks were tested with simulated callbacks. Actual recovery, disabled bins and quota limits still require isolated Windows tests.
 - **Both.** Scans stay on the selected volume and avoid following links. Protected paths, including `.ssh`, `.gnupg` and `.dsh`, are skipped. No privileged helper is installed. Index memory grows with entry count. Not every filesystem, native Wayland session, removable drive or distribution has been tested.
 
 ## Offline updates
 
-A verification directory contains `release.json`, `release.json.sig`, `SHA256SUMS` and the appropriate archive. The checker verifies an Ed25519 signature, release metadata, hashes and archive layout. Builds without `SMD_UPDATE_PUBLIC_KEY` embedded at compile time refuse verification. Setting a runtime variable cannot supply trust. The CLI checks the CLI package on Linux. Use Settings in the GUI to check its own package.
+A verification directory contains `release.json`, `release.json.sig`, `SHA256SUMS` and the appropriate archive. The checker verifies an Ed25519 signature, release metadata, hashes and archive layout. Builds without `SMD_UPDATE_PUBLIC_KEY` embedded at compile time refuse verification. A runtime variable cannot supply trust. The Linux CLI checks the CLI package. In desktop Settings, verify the GUI bundle and choose a parent directory to stage it. The app rechecks the signature and reviewed package identity before extraction.
 
 Example for a properly signed bundle in `./bundle`. The destination argument is optional. It must be a new directory under a private, writable parent outside the bundle. No download, automatic replacement or launch occurs.
 
@@ -135,9 +156,21 @@ cargo build --locked --release -p smd-gui
 cargo run --locked -p smd-gui -- --demo
 ```
 
+### Windows installer builds
+
+Run from the repository root with Python 3.11+, NSIS 3 and the x64 build tools. This example keeps the beta in a separate build directory. The packaging step refuses an existing installer filename. `--check` inspects existing packages without running them.
+
+```powershell
+cargo build --manifest-path port/Cargo.toml --target-dir port/target/beta-release --release --locked -p smd-cli -p smd-gui
+python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release
+python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release --check
+```
+
+Find the files in `port/target/windows-beta1`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
+
 ## Reproduce the checks
 
-Run in a disposable test account. Keep the synthetic root separate from the state and Trash directories. On Windows replace `target/release/smd` with `target/release/smd.exe`. Use Python 3.10+ and Node for the fixture scripts.
+Return to `port/`. Run in a disposable test account. Keep the synthetic root separate from the state and Trash directories. On Windows replace `target/release/smd` with `target/release/smd.exe`. Use Python 3.10+ and Node for the fixture scripts.
 
 **Headless checks.** Inspect dependencies and run the default workspace tests. The acceptance script uses temporary data and exercises real Linux file moves. The stress script creates and removes its own temporary tree, checks independent totals and hashes, and signals only its test subprocess.
 

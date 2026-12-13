@@ -205,6 +205,47 @@ fn proof(index: &Index, item: &Item) -> Result<String, String> {
     Ok(digest(hash.finalize()))
 }
 
+/// Count each allocation once, even if two selected trees contain hard links
+/// to it. A link outside the selection can be outside the scan altogether.
+fn recycle_totals(index: &Index, items: &[Item]) -> Result<(u64, u64), String> {
+    let mut total = 0u64;
+    let mut shared = std::collections::HashMap::<u128, (u64, u64, u64)>::new();
+    for item in items {
+        for action in steps(item)? {
+            let Step::Recycle(path) = action else {
+                continue;
+            };
+            let start = index
+                .entries
+                .binary_search_by(|n| n.path.as_path().cmp(path))
+                .map_err(|_| STALE)?;
+            for n in index.entries[start..]
+                .iter()
+                .take_while(|n| n.path.starts_with(path))
+                .filter(|n| !n.is_dir)
+            {
+                if n.links != 1 {
+                    let (size, count, links) = shared.entry(n.id).or_insert((n.bytes, 0, n.links));
+                    if *size != n.bytes || *links != n.links || *count >= *links {
+                        return Err(STALE.into());
+                    }
+                    *count += 1;
+                    if *count > 1 {
+                        continue;
+                    }
+                }
+                total = total.checked_add(n.bytes).ok_or(STALE)?;
+            }
+        }
+    }
+    let retained = shared
+        .values()
+        .filter(|(_, names, links)| names < links)
+        .map(|(bytes, _, _)| *bytes)
+        .sum();
+    Ok((total, retained))
+}
+
 fn current(root: &Path, options: &Options, generation: &str) -> Result<(), String> {
     if !crate::load(root, options)?.is_some_and(|s| s.generation == generation) {
         return Err(STALE.into());
@@ -217,11 +258,15 @@ pub fn preview(snapshot: &Snapshot, ids: &[String]) -> Result<Preview, String> {
     let _lock = store::lock(&index.volume_id)?;
     current(&index.root, &snapshot.options, &snapshot.generation)?;
     let items = select(&snapshot.report, ids)?;
+    let (recycled_bytes, linked_bytes) = recycle_totals(index, &items)?;
     let mut tools = BTreeMap::new();
     let mut proofs = BTreeMap::new();
     let mut has_trash = false;
     let mut permanent = false;
     for item in &items {
+        if !crate::recognize::fallback_still_safe(index, item) {
+            return Err(STALE.into());
+        }
         proofs.insert(item.id.clone(), proof(index, item)?);
         for step in steps(item)? {
             match step {
@@ -262,6 +307,8 @@ pub fn preview(snapshot: &Snapshot, ids: &[String]) -> Result<Preview, String> {
             expires_at: iso_time(expires),
             items,
             freed: 0,
+            recycled_bytes,
+            linked_bytes,
             warnings,
         },
         tools,
@@ -436,12 +483,95 @@ fn check_stop(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
+fn project_target<'a>(snapshot: &'a Snapshot, id: &str) -> Result<(&'a Item, &'a Path), String> {
+    let mut candidates = snapshot
+        .report
+        .things
+        .iter()
+        .filter(|t| t.kind == "project")
+        .flat_map(|t| &t.items)
+        .filter(|i| i.id == id);
+    let item = candidates.next().ok_or(BLOCKED)?;
+    let Action::Delete { path } = &item.action else {
+        return Err(BLOCKED.into());
+    };
+    if candidates.next().is_some()
+        || item.tier != Tier::Regenerable
+        || item.restore.is_none()
+        || item.path.as_ref() != Some(path)
+        || id.strip_prefix("art:") != Some(path)
+    {
+        return Err(BLOCKED.into());
+    }
+    let path = Path::new(path);
+    if !matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some(".venv" | "venv" | "node_modules" | "target" | ".build")
+    ) || !node(&snapshot.index, path)?.is_dir
+        || guard::git_tracked(path)
+    {
+        return Err(BLOCKED.into());
+    }
+    Ok((item, path))
+}
+
+/// Called only from a dedicated desktop action. No cleanup command
+/// invokes this path. Approval applies to one pinned process, never a PID
+/// supplied by the caller. No files are moved as part of this operation.
+pub fn request_close(
+    snapshot: &Snapshot,
+    id: &str,
+    cancel: &AtomicBool,
+    confirm: impl FnOnce(&Path, u32) -> bool,
+) -> Result<bool, String> {
+    check_stop(cancel)?;
+    if snapshot.options.external {
+        return Err(BLOCKED.into());
+    }
+    let root = &snapshot.index.root;
+    let _lock = store::lock(&snapshot.index.volume_id)?;
+    current(root, &snapshot.options, &snapshot.generation)?;
+    let (original, path) = project_target(snapshot, id)?;
+    let expected = proof(&snapshot.index, original)?;
+    let refreshed = store::fresh(root, &snapshot.options, cancel)?;
+    let (live, target) = project_target(&refreshed, id)?;
+    if path != target
+        || refreshed.index.volume_id != snapshot.index.volume_id
+        || proof(&refreshed.index, live)? != expected
+    {
+        return Err(STALE.into());
+    }
+    let identity = smd_platform::fingerprint(target).map_err(msg)?;
+    if identity.0 != refreshed.index.volume_id || identity.1 != node(&refreshed.index, target)?.id {
+        return Err(STALE.into());
+    }
+    smd_platform::request_close::request(target, cancel, |exe, pid| {
+        let safe = || {
+            !cancel.load(Ordering::Acquire)
+                && exe != target
+                && exe.starts_with(target)
+                && !guard::denied(exe)
+                && !guard::git_tracked(target)
+                && smd_platform::fingerprint(target).is_ok_and(|i| i == identity)
+                && node(&refreshed.index, exe).is_ok_and(|n| {
+                    !n.is_dir
+                        && n.links == 1
+                        && smd_platform::fingerprint(exe)
+                            .is_ok_and(|(volume, file)| volume == identity.0 && file == n.id)
+                })
+        };
+        safe() && confirm(exe, pid) && safe()
+    })
+    .map_err(msg)
+}
+
 fn perform(
     scan: &Snapshot,
     item: &Item,
     plan: &Plan,
     cancel: &AtomicBool,
     out: &mut Outcome,
+    mut receipt: impl FnMut(smd_platform::RecycleReceipt) -> Result<(), String>,
 ) -> Result<String, String> {
     let index = &scan.index;
     let matching = scan
@@ -454,6 +584,7 @@ fn perform(
     if matching.len() != 1
         || matching[0] != item
         || plan.proof.get(&item.id) != Some(&proof(index, item)?)
+        || !crate::recognize::fallback_still_safe(index, item)
     {
         return Err(STALE.into());
     }
@@ -477,8 +608,16 @@ fn perform(
         check_stop(cancel)?;
         match step {
             Step::Recycle(_) => {
-                smd_platform::recycle(index, entry).map_err(msg)?;
-                Ok("Moved to Trash / 已移到回收站".to_owned())
+                if !crate::recognize::fallback_still_safe(index, item) {
+                    return Err(STALE.into());
+                }
+                match smd_platform::recycle_with_receipt(index, entry).map_err(msg)? {
+                    Some(record)=>{
+                        receipt(record)?;
+                        Ok("Moved to Trash. Restore from the journal. / 已移到回收站，可在日志中还原".into())
+                    }
+                    None=>Ok("Moved to Trash. Use the system Trash to restore. / 已移到回收站，请从系统回收站还原".into())
+                }
             }
             Step::Tool(_) => {
                 crate::tools::run(
@@ -576,6 +715,7 @@ pub fn execute(
             free_before: smd_platform::volume_free(root).map_err(msg)?,
             free_after: 0,
             action: action.into(),
+            recoveries: Vec::new(),
         };
         db.execute(
             "INSERT INTO journal(scope,data) VALUES(?1,?2)",
@@ -584,7 +724,21 @@ pub fn execute(
         .map_err(msg)?;
         let seq = db.last_insert_rowid();
         out.status = "skipped".into();
-        match perform(&scan, item, &plan, cancel, &mut out) {
+        let mut receipts = Vec::new();
+        let mut record_error = None;
+        let result_for_item = perform(&scan, item, &plan, cancel, &mut out, |r| {
+            let entry = crate::recovery::record(&mut db, &plan.scope, seq, r)
+                .inspect_err(|e| record_error = Some(e.clone()))?;
+            receipts.push(entry);
+            Ok(())
+        });
+        if let Some(error) = record_error {
+            return Err(format!(
+                "Recovery log failed after move. Check system Trash. / 已移动，但还原记录写入失败，请核对系统回收站。 {error}"
+            ));
+        }
+        out.recoveries = receipts;
+        match result_for_item {
             Ok(m) => {
                 out.status = "done".into();
                 out.message = m;

@@ -9,7 +9,7 @@ use std::{io, path::Path};
 
 #[path = "linux_trash.rs"]
 mod trash;
-pub(super) use trash::recycle;
+pub(super) use trash::{RestoreProof, open_trash, recycle, restore};
 
 pub(super) struct Volume {
     root: PathBuf,

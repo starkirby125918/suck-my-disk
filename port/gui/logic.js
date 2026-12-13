@@ -38,9 +38,13 @@ const Disk = (() => {
       for (const item of thing.items) {
         if (items.has(item.id)) throw new Error("Duplicate candidate ID");
         items.set(item.id, item);
-        if (item.path && selectable(item)) {
-          if (!paths.has(item.path)) paths.set(item.path, []);
-          paths.get(item.path).push(item);
+        if (selectable(item)) {
+          const targets = new Set([item.path, ...actionPaths(item.action)]);
+          for (const path of targets) {
+            if (!path) continue;
+            if (!paths.has(path)) paths.set(path, []);
+            paths.get(path).push(item);
+          }
         }
       }
     }
@@ -49,6 +53,13 @@ const Disk = (() => {
 
   function actionType(action) {
     return Object.keys(action ?? {})[0] ?? "none";
+  }
+  // As in Report.items(at:), match an existing candidate or one of the
+  // exact paths it removes. A directory never makes its children selectable.
+  function actionPaths(action) {
+    if (action.compound) return action.compound.actions.flatMap(actionPaths);
+    if (action.deleteAll) return action.deleteAll.paths;
+    return [action.trash?.path ?? action.delete?.path];
   }
   function selectable(item) {
     return Number(item.tier) !== 3 && actionType(item.action) !== "none";

@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod browser;
+mod bun_fallback;
 mod caches;
 mod catalog;
 mod large;
 mod media;
 mod projects;
 pub use browser::browser_sql;
+pub(crate) use bun_fallback::fallback_still_safe;
 
 pub(crate) fn verified_browser_item(index: &Index, id: &str) -> Option<Item> {
     let context = Context::new(index, 30, false, false, 0);
@@ -289,6 +291,9 @@ pub fn recognize(index: &Index, days: u32, zh: bool, external: bool) -> Vec<Thin
             if matches!(row.action, Action::Command { .. } | Action::Compound { .. })
                 && !crate::tools::available(row, &index.root)
             {
+                if bun_fallback::offer(&ctx, row) {
+                    continue;
+                }
                 row.action = Action::None;
                 row.tier = Tier::Guide;
                 row.target = None;

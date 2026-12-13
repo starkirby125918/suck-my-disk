@@ -27,12 +27,7 @@ pub fn patch(
     if threads > 64 || !prior.root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    if prior.root.iter().any(private_name)
-        || prior
-            .root
-            .ancestors()
-            .any(|p| p.ends_with(".local/share/Trash"))
-    {
+    if prior.root.iter().any(private_name) || prior.root.ancestors().any(super::is_trash) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     match attempt(prior, dirty, threads, cancel) {
@@ -89,9 +84,7 @@ impl Plan {
                 return None;
             }
             let absolute = prior.root.join(rel);
-            if absolute
-                .ancestors()
-                .any(|p| p.ends_with(".local/share/Trash"))
+            if absolute.ancestors().any(super::is_trash)
                 || state.is_some_and(|p| absolute.starts_with(p))
             {
                 return None;

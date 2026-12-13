@@ -19,7 +19,7 @@ use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABL
 
 #[path = "windows_trash.rs"]
 mod trash;
-pub(super) use trash::recycle;
+pub(super) use trash::{open_apps, open_trash, recycle, restore};
 
 pub(super) struct Volume {
     serial: u64,

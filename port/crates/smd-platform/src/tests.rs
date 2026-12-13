@@ -171,6 +171,100 @@ fn cancelled_and_invalid_scans_are_never_published() {
 }
 
 #[test]
+fn progress_is_monotonic_and_finishes_with_the_exact_summary() {
+    let f = Fixture::new();
+    fs::create_dir(f.0.join("a")).unwrap();
+    fs::create_dir(f.0.join(".ssh")).unwrap();
+    fs::write(f.0.join("a/example"), b"sample").unwrap();
+    fs::hard_link(f.0.join("a/example"), f.0.join("alias")).unwrap();
+    for threads in [1, 4] {
+        let samples = std::cell::RefCell::new(Vec::new());
+        let tree = index_with_progress(&f.0, threads, &AtomicBool::new(false), &|s| {
+            samples.borrow_mut().push(*s)
+        })
+        .unwrap();
+        let samples = samples.into_inner();
+        assert!(samples.len() >= 2);
+        assert_eq!(samples[0], Summary::default());
+        assert_eq!(samples.last(), Some(&tree.summary));
+        assert_eq!(tree.summary.files, 2);
+        assert_eq!(tree.summary.unique_files, 1);
+        assert_eq!(tree.summary.logical_bytes, 12);
+        assert_eq!(tree.summary.skipped, 1);
+        for pair in samples.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            assert!(b.files >= a.files && b.directories >= a.directories);
+            assert!(b.allocated_bytes >= a.allocated_bytes && b.logical_bytes >= a.logical_bytes);
+            assert!(b.errors >= a.errors && b.skipped >= a.skipped);
+        }
+    }
+}
+
+#[test]
+fn a_large_flat_listing_streams_once_per_chunk_and_keeps_incomplete_markers() {
+    let f = Fixture::new();
+    let dir = f.0.join("flat");
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join(".ssh")).unwrap();
+    for i in 0..(2 * BATCH_SIZE + 7) {
+        fs::write(dir.join(format!("entry-{i}")), b"x").unwrap();
+    }
+    let volume = native::open_root(&dir).unwrap();
+    let job = Job {
+        path: dir.clone(),
+        expected: None,
+    };
+    let mut chunks = 0;
+    let rest = read_batches(&volume, &job, &AtomicBool::new(false), None, |batch| {
+        assert_eq!(batch.nodes.len() + batch.skipped as usize, BATCH_SIZE);
+        chunks += 1;
+        *batch = Listing::default();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(chunks, 2);
+    assert_eq!(rest.nodes.len() + rest.skipped as usize, 8);
+    let tree = indexed(&f.0, 4);
+    assert_eq!(tree.summary.files, (2 * BATCH_SIZE + 7) as u64);
+    assert_eq!(tree.summary.files, tree.summary.unique_files);
+    assert_eq!(tree.summary.logical_bytes, tree.summary.files);
+    assert_eq!(tree.summary.skipped, 1);
+    assert!(find(&tree, "flat").incomplete);
+}
+
+#[test]
+fn progress_can_cancel_before_work_or_before_publication() {
+    let f = Fixture::new();
+    fs::write(f.0.join("keep"), b"preserved").unwrap();
+    for immediately in [true, false] {
+        let cancel = AtomicBool::new(false);
+        let result = index_with_progress(&f.0, 2, &cancel, &|s| {
+            if immediately || s.files > 0 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+    assert_eq!(fs::read(f.0.join("keep")).unwrap(), b"preserved");
+}
+
+#[test]
+fn a_recycled_subtree_cannot_be_selected_as_a_scan_root() {
+    let f = Fixture::new();
+    let bin = f.0.join(".local/share/Trash/files");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("item"), b"do not open").unwrap();
+    let tree = indexed(&f.0, 2);
+    assert_eq!(tree.summary.files, 0);
+    assert_eq!(tree.summary.skipped, 1);
+    assert_eq!(
+        scan(&bin).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(fingerprint(&bin.join("item")).is_err());
+}
+
+#[test]
 fn current_fingerprints_match_the_snapshot_and_detect_same_name_reuse() {
     let f = Fixture::new();
     let folder = f.0.join("folder");

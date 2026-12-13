@@ -1,22 +1,30 @@
-# Windows 与 Linux · 0.2.0-alpha.1
+# Windows 与 Linux · 0.3.0-beta.1
 
 [English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
 
 **用 `smd-gui --demo` 查看合成数据，或用 `smd things --root . --json` 查看当前目录的报告。** 本分支的独立命令行和 Tauri 桌面程序共用 Rust 引擎。macOS 版保留独立实现与发布流程。
 
-**本版可以实际改动数据。** 扫描与预演会保存本地状态。确认执行后，程序可能把文件移入回收站、运行缓存清理工具或永久清除浏览器记录。首次试用请用测试账号和临时目录，先备份无法重建的内容。
+**本版可以实际改动数据。** 扫描与预演会保存本地状态。确认执行后，程序可能把文件移入回收站、运行缓存清理工具或永久清除浏览器记录。首次试用请用测试账号和临时目录，先备份无法重建的内容。与 macOS 版的差异详见[测试对照](../docs/test-parity.zh-CN.md)。
 
 ## 试用本地构建包
 
-将各 x86-64 压缩包分别解压到空目录，再以普通用户身份在对应目录执行下方命令。以下是本地预览包的约定名称，未对外发布或签名。Windows 暂无安装器。
+以下 x86-64 测试包仅在本地构建，未对外发布或签名。把便携压缩包分别解压到空目录，再以普通用户身份在对应目录执行示例命令。
 
-| 目标 | 压缩包 | 运行条件 |
+| 目标 | 本地构建包 | 运行条件 |
 |---|---|---|
-| Windows | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
+| Windows 便携版 | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
+| Windows 命令行安装器 | `smd-cli-0.3.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
+| Windows 图形版安装器 | `smd-gui-0.3.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
 | Linux 命令行，含服务器 | `smd-linux-x64.tar.gz` | `smd` 需要兼容的 glibc 及系统库，无需桌面、GTK、WebKitGTK、Node、会话总线或交互终端。 |
 | Linux 桌面 | `smd-gui-linux-x64.tar.gz` | `smd-gui` 需要图形会话、GTK 3 及 WebKitGTK 4.1。托盘功能取决于桌面和指示器库。 |
 
 Debian 12 也可以单独安装 `smd-cli` 或 `smd-gui` 的 amd64 `.deb`。两包可共存，服务器只需 CLI。GUI 托盘建议使用 `libayatana-appindicator3-1`。从源码编译后，在 `port/` 中按目标执行 `bash packaging/debian.sh cli` 或 `bash packaging/debian.sh gui`，需 `dpkg-dev`、`binutils` 和 Python 3。
+
+### Windows 安装
+
+升级前关闭相应组件。运行安装器，选择简体中文或英文。两个组件可以共存，分别装入 `%LOCALAPPDATA%\Programs\SuckMyDisk` 下的 `CLI` 和 `GUI`，各自有开始菜单快捷方式。命令行快捷方式会打开显示帮助的终端。安装器不会更改 `PATH`。在 PowerShell 也可以运行 `& "$env:LOCALAPPDATA\Programs\SuckMyDisk\CLI\smd.exe" --help`。
+
+缺少 WebView2 时图形版安装会停止。请从[微软](https://developer.microsoft.com/microsoft-edge/webview2/)获取常青版 x64 运行时，安装后再试。安装器不会下载运行时。可通过系统“已安装的应用”分别卸载两个组件，本地报告和还原记录会保留。安装器目前仅在隔离的 Wine 环境试运行，运行时检测使用模拟数据。仍需验证原生 Windows 安装和升级。
 
 ### Windows PowerShell
 
@@ -46,7 +54,11 @@ Debian 12 也可以单独安装 `smd-cli` 或 `smd-gui` 的 amd64 `.deb`。两�
 
 ### 图形界面
 
-Linux 在桌面包目录运行 `./smd-gui --demo`。两端均可去掉 `--demo` 后选择文件夹，或在启动时传入目录。可查看概览、分类、方块图、时间线与日志。勾选后先检查预演内容，再通过系统对话框决定是否执行。按 `F5` 重新扫描。设置中可切换语言、主题、项目休眠天数和自动刷新。
+Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清理和还原都使用合成数据。两个平台不带参数启动时，可选文件夹、主目录或最近扫描的八个目录之一。选择最近目录时会复核目录和卷的身份。启动时传入目录则直接扫描。进度窗口显示实际已扫描的文件数和已分配字节。按 `F5` 重新扫描。
+
+在分类、空间地图和时间线中查看结果。勾选项目后，核对预演路径和不可撤销的操作，再通过系统对话框确认。可直接选目录查日志，无需先扫描。Windows 的“应用”页可打开系统“已安装的应用”，日志页可打开系统回收站。支持托盘的桌面可以从托盘查看剩余空间和重新打开窗口。
+
+**请求程序退出。** 在“项目”中勾选符合条件的 `.venv`、`venv`、`node_modules`、`target` 或 `.build` 产物。仅可请求退出目录内可唯一核实、属于当前用户的独立程序。先保存工作，再到原生确认框核对程序完整路径和 PID。只有明确确认才会向 Windows 程序发送 `WM_CLOSE`，或向 Linux 程序发送 `SIGTERM`。程序可能忽略请求，也可能退出并丢失未保存的改动。应用会重新扫描，清理需重新预演。不会强制结束程序，也不会自动重试清理。
 
 自动刷新默认关闭。停留在概览页且没有操作时，程序可按变化重扫子树，并定期全扫。监听上限含根目录共 256 个目录。覆盖不足、事件丢失或原索引不完整时可能回退全扫。外接卷需要手动刷新。程序关闭后没有后台服务记录变化。
 
@@ -65,7 +77,8 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。两端均可去掉 `--demo` 
 | `wake <project>` | 显示该项目路径下已完成操作的恢复提示，不运行任何命令。 |
 | `apps [--rescan]` | 列出范围内可识别的应用，覆盖率取决于本地目录结构。 |
 | `uninstall <app> [--keep-app]` | 只接受唯一匹配且支持操作的目标。独立 AppImage 可移入回收站，只清缓存需要可验证的缓存项。系统安装包及 Windows 已安装程序仍应使用系统管理工具。 |
-| `journal` | 查看所选范围内最近 500 条操作记录。 |
+| `journal` | 查看所选范围内最近 500 条操作记录和可用的还原编号。 |
+| `restore <id>` | 使用 Linux 日志中的还原编号预览还原到原位置。不能用路径或清理计划编号代替。 |
 | `history` / `volumes` | 查看每日采样或列出可识别的本地卷根。将卷根作为位置参数传给 `things` 和 `reclaim`，按外接卷规则仅识别项目与媒体。 |
 | `update --check <bundle> [--stage <new-directory>]` | 验证本地更新包。显式指定暂存目录后解包到新位置，不启动程序。 |
 
@@ -74,13 +87,21 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。两端均可去掉 `--demo` 
 1. 先运行 `smd things --root <dir> -v`。阅读操作、理由、警告和恢复提示。不能仅凭文件时间或成片匹配就判断源素材可丢弃。
 2. 用 `smd reclaim --root <dir> --dry-run --json` 预演。核对实际编号后才使用类似 `--select 2,5 --remove 5` 的参数。按编号选择需要同一份缓存报告、范围、语言和休眠天数。要刷新时先重新生成报告，再重新选择。
 3. 核对 `items`、`warnings`、`planId` 和 `expiresAt`。确认后才在同一命令及目标上追加 `--yes --plan <planId>`，去掉选择参数、`--dry-run`、`--threads` 和 `--rescan`。计划 10 分钟后过期，重新扫描可能使它提前失效。单独传入 `--yes` 会被拒绝。
-4. 按一次 `Ctrl+C` 请求取消，再次中断会强制退出。用 `journal --root <dir>` 查看 `done`、`skipped`、`failed`、`stopped` 和 `interrupted`。组合操作可能已完成部分步骤。重试前先检查原文件和回收站。
-5. 清空回收站前用系统的还原功能恢复文件。无桌面 Linux 请同时保留文件和对应的 `.trashinfo` 记录，交给兼容的还原工具处理。`wake` 仅展示重建建议。**工具清理和浏览器记录擦除无法通过回收站撤销。**
+4. 按一次 `Ctrl+C` 请求取消，再次中断会强制退出。用 `journal --root <dir>` 查看 `done`、`skipped`、`failed`、`stopped`、`interrupted` 或 `review`。组合操作可能已完成部分步骤。若移动后出现 `review`，请人工核对原位置和回收站，不要重试。
+5. 清空回收站前，先在日志中查还原编号。没有凭据时请用系统回收站还原。`wake` 仅展示重建建议。**工具清理和浏览器记录擦除无法通过回收站撤销。**
+
+### Linux 还原，含无桌面服务器
+
+1. 用原扫描根运行 `smd journal --root <dir> --json`。在 `recoveries[]` 中核对路径，复制 `restored` 为 false 的 `id`。
+2. 用 `smd restore <id> --root <dir> --json` 核对 `recovery.path`、`planId` 和 `expiresAt`。保持原扫描根、用户账号和状态目录一致。
+3. 确认后运行 `smd restore <id> --root <dir> --yes --plan <planId>`，使用这次还原预演的计划编号。计划只能使用一次，十分钟后过期。结束后检查原位置和日志。
+
+也可在桌面“清理日志”选择“还原到原位置”，核对原生确认框。原位置已有同名文件、父目录被替换、回收站文件被改动等情况会阻止还原。程序不会重建缺失的父目录或覆盖现有项目。请同时保留回收的文件与 `.trashinfo`。仍有外部硬链接等项目可能需手动恢复。Windows 通过系统回收站还原。
 
 ### 哪些操作会改动数据
 
 - **文件。** 执行前会重扫并核对目标、卷与文件身份、Git 状态和进程信息。文件和目录清理采用回收方式，包括可重建的项目产物。进程检查可能漏掉部分已打开的文件，请先关闭相关应用。无法核实的操作可能被跳过。
-- **缓存。** 直接调用工具仅限 Linux 上已核验的 `bun` 与 `uv` 适配器，要求缓存路径符合预期、程序可信且 Landlock 写入限制生效。Windows 和其他工具没有安全动作时只给指引。
+- **缓存。** 直接调用工具仅限 Linux 上已核验的 `bun` 与 `uv` 适配器，要求程序可信、缓存布局符合预期且 Landlock 写入限制生效。明确核实缺少 Bun 时，扫描主目录可能提供手动回收未共享的默认 `.bun/install/cache` 的选项。自定义路径、布局不明或预演后出现工具都会阻止这条回退路径。此项永不预选。
 - **浏览器配置。** 先关闭浏览器并备份配置。部分 Chromium 与 Firefox 系浏览器可手动清除本机历史、Cookie、表单记录或 Chromium 下载列表。清除 Cookie 可能使登录失效。候选 SQLite 库限 8 MiB 以内。只支持精确匹配的版本和表结构，实测仅用合成库。真实配置常因额外表、活动日志、WAL 模式或锁退回指引。同一库的不同操作须分别预演。不提供密码或书签删除。
 - **媒体与模型。** 只有目录中全是连续编号的 PNG 或基线 JPEG 帧、至少 300 张且分配量达到 50 MB，才可能手选移入回收站。扫描器逐张读取候选帧的完整文件，每张上限 8 MiB，核对图像结构和尺寸一致性，不解码像素。编号缺口、EXIF、其他文件、链接、子目录、Git 跟踪或核验不完整都会阻止整目录操作。成片匹配仅作提示，绝不预选帧目录。勾选前请先备份原帧。模型库默认仅提示，已核实的独立 GGUF 文件可以手动回收。
 
@@ -95,21 +116,21 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。两端均可去掉 `--demo` 
 | `logical_bytes` / `allocated_bytes` | 逻辑长度按名称累加，已知分配量按文件身份去重，不含目录自身开销。克隆或共享区段仍可能重叠。 |
 | `skipped` / `errors` | 按规则主动跳过的条目数，以及读取或计量失败数。 |
 
-同一文件的硬链接可能分布在多个子树，不能将各子树占用直接相加。预演中的 `freed` 当前为零。移入回收站后空间仍被占用，可用空间的变化也可能来自其他进程。
+同一文件的硬链接可能分布在多个子树，不能将各子树占用直接相加。预演的 `recycledBytes` 对将移入回收站的分配量去重。`linkedBytes` 是其中仍有未选中硬链接的部分，已经包含在前者中。`freed` 是保守估算的立即释放量，当前为零。可用空间的变化也可能来自其他进程。
 
 退出码 `0` 表示按排除规则成功完成，`1` 表示运行或读写错误，`2` 表示参数无效，`3` 表示部分结果或有未完成项，`4` 表示操作不受支持或计划被拒绝，`130` 表示中断。部分扫描仍可能返回有效 JSON。仅主动跳过链接不会触发 `3`。
 
 ## 本地数据和限制
 
-- **存储。** 命令行与桌面端共用 `smd.sqlite`，其中包含快照、历史、短期计划和操作记录。Linux 使用 `$XDG_STATE_HOME/smd-port` 或 `$HOME/.local/state/smd-port`，Windows 使用 `%LOCALAPPDATA%\smd-port`。绝对路径 `SMD_HOME` 可覆盖状态目录。它**不会**限制扫描范围或重定向回收站。建议放在测试树外的私有本地目录。
-- **隐私。** 生成报告时可能读取元数据、部分文件头、应用清单、浏览器配置库和本机活动时间。状态库、日志和 JSON 可能包含路径、标题、恢复指令及使用习惯。分享前请脱敏。备份状态前请关闭两个入口，并保留 SQLite 附属文件。卷锁可位于运行时目录或临时目录。WebView 偏好与缓存单独存储。
+- **存储。** 命令行与桌面端共用 `smd.sqlite`，其中包含快照、历史、短期计划、最近目录、还原凭据和操作记录。Linux 使用 `$XDG_STATE_HOME/smd-port` 或 `$HOME/.local/state/smd-port`，Windows 使用 `%LOCALAPPDATA%\smd-port`。绝对路径 `SMD_HOME` 可覆盖状态目录。它**不会**限制扫描范围或重定向回收站。建议放在测试树外的私有本地目录。
+- **隐私。** 生成报告时可能读取元数据、部分文件头、应用清单、浏览器配置库和本机活动时间。状态库、日志和 JSON 可能包含路径、标题、恢复指令及使用习惯。分享前请脱敏。备份状态前请关闭两个入口，并保留 SQLite 附属文件。卷锁可位于运行时目录或临时目录。WebView 偏好与缓存单独存储。桌面设置可清除最近扫描快捷入口，文件、报告、历史与还原记录保留。针对项目产物发出退出请求时，程序会核对本机进程身份。Linux 回收与还原为核对内容可能读取整个目标文件或目录。
 - **Linux。** 需要 Linux 5.6+ 上可用的 [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) 与 `/proc/self/fd`。允许扫描 ext、XFS、Btrfs、F2FS、tmpfs、OverlayFS、FAT、exFAT 和内核 ntfs3。不支持网络共享和 FUSE 根。[回收站](https://specifications.freedesktop.org/trash/latest/)使用同卷的 `$XDG_DATA_HOME/Trash` 或 `$HOME/.local/share/Trash`，其他卷使用经核验的 `.Trash/$uid` 或 `.Trash-$uid`。没有可用回收位置时移动失败。
 - **Windows。** 可扫描本地固定盘或可移动盘，跳过重解析点、离线项及带召回标记的对象。回收仅限有桌面 Shell 的本地固定 NTFS 盘，使用短于 260 个 UTF-16 码元的普通盘符路径。Shell 否决与结果核验已用模拟回调测试。真实还原、禁用回收站和配额上限仍需在隔离 Windows 账号验证。
 - **两端。** 扫描限于所选卷，不跟随链接。跳过 `.ssh`、`.gnupg` 和 `.dsh` 等受保护路径。不安装提权助手。索引内存随条目数量增长。文件系统、原生 Wayland 会话、可移动盘和发行版尚未全部验证。
 
 ## 离线更新
 
-校验目录需包含 `release.json`、`release.json.sig`、`SHA256SUMS` 和对应压缩包。程序核对 Ed25519 签名、版本信息、哈希及包内结构。编译时未内置 `SMD_UPDATE_PUBLIC_KEY` 的版本会拒绝验证。不能用运行时环境变量指定信任来源。Linux 命令行验证命令行包，桌面包请在图形界面设置中验证。
+校验目录需包含 `release.json`、`release.json.sig`、`SHA256SUMS` 和对应压缩包。程序核对 Ed25519 签名、版本信息、哈希及包内结构。未在编译时内置 `SMD_UPDATE_PUBLIC_KEY` 的版本会拒绝验证。不能用运行时环境变量指定信任来源。Linux 命令行验证命令行包。图形版可在设置中验签，再选择暂存位置的父目录。解包前将再次验签，并核对是否仍为审阅过的包。
 
 以下示例假定 `./bundle` 含有效签名的更新包。暂存参数可省略，目标须位于更新包外、私有且可写的父目录中，且事先不存在。程序不会下载、自动替换或启动新版本。
 
@@ -135,9 +156,21 @@ cargo build --locked --release -p smd-gui
 cargo run --locked -p smd-gui -- --demo
 ```
 
+### Windows 安装器构建
+
+在仓库根运行，需 Python 3.11+、NSIS 3 和 x64 构建工具。此例用独立目录构建测试版。打包脚本拒绝覆盖同名安装器。`--check` 检查已有包，不运行安装程序。
+
+```powershell
+cargo build --manifest-path port/Cargo.toml --target-dir port/target/beta-release --release --locked -p smd-cli -p smd-gui
+python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release
+python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release --check
+```
+
+产物在 `port/target/windows-beta1`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
+
 ## 复现检查
 
-使用隔离测试账号，合成目录与状态目录、回收站分开。Windows 将 `target/release/smd` 替换为 `target/release/smd.exe`。测试脚本需 Python 3.10+ 和 Node。
+回到 `port/` 目录。使用隔离测试账号，合成目录与状态目录、回收站分开。Windows 将 `target/release/smd` 替换为 `target/release/smd.exe`。测试脚本需 Python 3.10+ 和 Node。
 
 **无桌面检查。** 检查依赖并执行默认 workspace 测试。验收脚本使用临时数据，在 Linux 实测文件移动。压力脚本自行创建和清理临时树，独立核算总量和内容哈希，仅中断自己的测试子进程。
 

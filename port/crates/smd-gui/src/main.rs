@@ -11,7 +11,9 @@ use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 mod monitor;
+mod program;
 mod tray;
+mod workflow;
 
 type Reply = Result<Value, String>;
 
@@ -52,13 +54,24 @@ struct Session {
     disk_epoch: u64,
     zh: bool,
     monitor: monitor::Monitor,
+    recent: Vec<PathBuf>,
+    recent_epoch: u64,
+    remember: bool,
+    release: Option<workflow::Release>,
+    release_epoch: u64,
+    journal: Option<workflow::Journal>,
+    journal_epoch: u64,
 }
 
 impl Session {
     fn clear(&mut self) {
         self.monitor = monitor::Monitor::default();
         self.current = None;
+        self.release = None;
+        self.journal = None;
         self.snapshot = None;
+        self.disks.clear();
+        self.recent.clear();
         self.epoch += 1;
     }
 
@@ -122,7 +135,13 @@ impl Session {
             .ok_or_else(|| "Preview again / 请重新预演".into())
     }
 
-    fn refresh(&mut self, zh: bool, days: u32, cancel: &AtomicBool) -> Reply {
+    fn refresh(
+        &mut self,
+        zh: bool,
+        days: u32,
+        cancel: &AtomicBool,
+        channel: Option<Channel<Value>>,
+    ) -> Reply {
         if self.demo {
             return Ok(json!({"demo": true}));
         }
@@ -140,18 +159,26 @@ impl Session {
             external: self.external,
             ..Default::default()
         };
-        let snapshot = smd_engine::inspect(root, &options, cancel)?;
+        let progress = workflow::progress(channel);
+        let snapshot = smd_engine::inspect_with_progress(root, &options, cancel, &progress)?;
         check_cancel(cancel)?;
-        self.publish(snapshot)
+        let remember = std::mem::take(&mut self.remember);
+        let failed =
+            remember && !self.external && smd_engine::remember_root(&snapshot.index.root).is_err();
+        let mut response = self.publish(snapshot)?;
+        response["recentError"] = json!(failed);
+        Ok(response)
     }
 
     fn publish(&mut self, snapshot: Snapshot) -> Reply {
+        self.root = Some(snapshot.index.root.clone());
         let response = json!({
             "epoch": self.epoch,
             "root": snapshot.index.root.to_string_lossy(),
             "summary": wire(&snapshot.index.summary)?,
             "report": wire(&snapshot.report)?,
             "external": self.external,
+            "windows": cfg!(windows),
         });
         self.snapshot = Some(Arc::new(snapshot));
         Ok(response)
@@ -169,7 +196,7 @@ impl Session {
             || prior.options.external
             || std::path::absolute(root).ok().as_ref() != Some(&prior.index.root)
         {
-            return self.refresh(zh, days, cancel);
+            return self.refresh(zh, days, cancel, None);
         }
         // Keep the old watcher alive through publication. If the disk changes
         // during the handoff, invalidate the new snapshot and force a full scan.
@@ -253,7 +280,7 @@ async fn set_demo(app: AppHandle, enabled: bool) -> Reply {
         session.clear();
         session.demo = enabled;
         session.root = None;
-        session.disks.clear();
+        session.remember = false;
         session.external = false;
         Ok(Value::Null)
     })
@@ -274,12 +301,17 @@ async fn check_update(app: AppHandle, verify: bool) -> Reply {
         if trusted.is_none_or(str::is_empty) {
             return Err("No trusted release key configured / 未配置受信发布公钥".into());
         }
+        s.release = None;
         let Some(folder) = app.dialog().file().blocking_pick_folder() else {
             return Ok(Value::Null);
         };
         let dir = folder.into_path().map_err(|e| e.to_string())?;
-        // No key or path from the WebView. No staging, launching or installation.
-        wire(&smd_engine::update::check(&dir, trusted, true)?)
+        let checked = smd_engine::update::check(&dir, trusted, true)?;
+        let mut result = wire(&checked)?;
+        s.release_epoch += 1;
+        result["ticket"] = json!(s.release_epoch);
+        s.release = Some(workflow::Release { dir, checked });
+        Ok(result)
     })
     .await
 }
@@ -309,12 +341,20 @@ async fn refresh_events(app: AppHandle, epoch: u64, zh: bool, days: u32) -> Repl
 }
 
 #[tauri::command]
-async fn scan(app: AppHandle, zh: bool, days: u32) -> Reply {
-    worker(app, move |s, flag, _| s.refresh(zh, days, flag)).await
+async fn scan(app: AppHandle, zh: bool, days: u32, progress: Channel<Value>) -> Reply {
+    worker(app, move |s, flag, _| {
+        let result = s.refresh(zh, days, flag, Some(progress))?;
+        if result.is_null() {
+            s.welcome()
+        } else {
+            Ok(result)
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-async fn choose_folder(app: AppHandle, zh: bool, days: u32) -> Reply {
+async fn choose_folder(app: AppHandle, zh: bool, days: u32, progress: Channel<Value>) -> Reply {
     worker(app, move |s, flag, app| {
         s.live()?;
         let Some(file) = app.dialog().file().blocking_pick_folder() else {
@@ -322,7 +362,8 @@ async fn choose_folder(app: AppHandle, zh: bool, days: u32) -> Reply {
         };
         s.root = Some(file.into_path().map_err(|e| e.to_string())?);
         s.external = false;
-        s.refresh(zh, days, flag)
+        s.remember = true;
+        s.refresh(zh, days, flag, Some(progress))
     })
     .await
 }
@@ -345,7 +386,14 @@ async fn volumes(app: AppHandle) -> Reply {
 }
 
 #[tauri::command]
-async fn inspect_volume(app: AppHandle, epoch: u64, disk: usize, zh: bool, days: u32) -> Reply {
+async fn inspect_volume(
+    app: AppHandle,
+    epoch: u64,
+    disk: usize,
+    zh: bool,
+    days: u32,
+    progress: Channel<Value>,
+) -> Reply {
     worker(app, move |s, flag, app| {
         s.live()?;
         let path = s
@@ -373,7 +421,8 @@ async fn inspect_volume(app: AppHandle, epoch: u64, disk: usize, zh: bool, days:
         }
         s.root = Some(path.clone());
         s.external = true;
-        s.refresh(zh, days, flag)
+        s.remember = false;
+        s.refresh(zh, days, flag, Some(progress))
     })
     .await
 }
@@ -441,14 +490,10 @@ async fn listing(app: AppHandle, epoch: u64, node: usize, offset: usize) -> Repl
 }
 
 #[tauri::command]
-async fn records(app: AppHandle, epoch: u64, history: bool) -> Reply {
+async fn records(app: AppHandle, epoch: u64) -> Reply {
     worker(app, move |s, _, _| {
         let root = &s.snapshot(epoch)?.index.root;
-        if history {
-            wire(&smd_engine::history(root)?)
-        } else {
-            wire(&smd_engine::journal(root)?)
-        }
+        wire(&smd_engine::history(root)?)
     })
     .await
 }
@@ -474,30 +519,24 @@ async fn confirm(app: AppHandle, epoch: u64, plan_id: String, progress: Channel<
         let plan = &pending.plan;
         s.require_fresh()?;
         let root = s.snapshot(epoch)?.index.root.clone();
-        let count = plan.items.len();
-        let message = if s.zh {
-            format!(
-                "确认执行预演中的 {count} 项？\n{}\n部分操作可能无法撤销。",
-                root.display()
-            )
-        } else {
-            format!(
-                "Run the {count} reviewed actions?\n{}\nSome actions may be irreversible.",
-                root.display()
-            )
-        };
-        if !ask(app, s.zh, message) {
+        if !ask(app, s.zh, workflow::confirmation(plan, &root, s.zh)) {
             return Ok(Value::Null);
         }
         check_cancel(flag)?;
         s.require_fresh()?;
         // Even a failed or interrupted run may have changed the disk.
         s.clear();
-        let outcomes = smd_engine::execute(&root, &plan.plan_id, flag, |outcome| {
-            if let Ok(row) = wire(outcome) {
+        let mut outcomes = smd_engine::execute(&root, &plan.plan_id, flag, |outcome| {
+            // The journal alone can exchange a receipt for a scoped, short-lived index.
+            let mut visible = outcome.clone();
+            visible.recoveries.clear();
+            if let Ok(row) = wire(&visible) {
                 let _ = progress.send(row);
             }
         })?;
+        for outcome in &mut outcomes {
+            outcome.recoveries.clear();
+        }
         wire(&outcomes)
     })
     .await
@@ -508,6 +547,7 @@ fn main() {
     let demo = arg.as_deref() == Some(std::ffi::OsStr::new("--demo"));
     let session = Session {
         demo,
+        remember: !demo && arg.is_some(),
         root: arg.filter(|_| !demo).map(PathBuf::from),
         ..Default::default()
     };
@@ -549,7 +589,16 @@ fn main() {
             cancel,
             set_demo,
             monitor,
-            check_update
+            check_update,
+            workflow::stage_update,
+            workflow::new_scan,
+            workflow::clear_recent,
+            workflow::scan_home,
+            workflow::scan_recent,
+            workflow::open_system,
+            workflow::journal,
+            workflow::restore_entry,
+            program::request_close
         ])
         .run(tauri::generate_context!())
         .expect("start SuckMyDisk");

@@ -133,6 +133,25 @@ impl Fixture {
 }
 
 #[test]
+fn reviewed_version_cannot_be_replaced_by_another_validly_signed_release() {
+    let mut f = Fixture::new();
+    let reviewed = f.check().unwrap();
+    f.manifest.version = "9.8.8".into();
+    f.sign();
+    assert!(f.check().is_ok());
+    assert!(stage_checked(&f.bundle, Some(&f.public), false, &f.dest(), &reviewed).is_err());
+    assert!(!f.dest().exists());
+    stage_checked(
+        &f.bundle,
+        Some(&f.public),
+        false,
+        &f.dest(),
+        &f.check().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
 fn compares_numeric_stable_versions_and_rejects_ambiguous_tags() {
     assert_eq!(version("v0.4.1"), version("0.4.1"));
     assert_eq!(version("0.5"), version("0.5.0"));

@@ -409,6 +409,14 @@ fn records(args: &Args, root: &Path, zh: bool, out: &mut impl Write) -> Result<u
                     escaped(&row.label),
                     escaped(&row.message)
                 )?;
+                for receipt in &row.recoveries {
+                    let kind = if receipt.restored {
+                        t(zh, "已还原", "Restored")
+                    } else {
+                        t(zh, "还原编号", "Recovery ID")
+                    };
+                    writeln!(out, "  {kind}  {}  {}", receipt.id, escaped(&receipt.path))?;
+                }
                 if let Some(restore) = row.restore {
                     writeln!(
                         out,
@@ -418,6 +426,54 @@ fn records(args: &Args, root: &Path, zh: bool, out: &mut impl Write) -> Result<u
                     )?
                 }
             }
+        }
+    }
+    Ok(0)
+}
+
+fn restore(args: &Args, root: &Path, zh: bool, out: &mut impl Write) -> Result<u8> {
+    let id = args
+        .paths
+        .first()
+        .and_then(|p| p.to_str())
+        .ok_or_else(|| Failure::usage("restore <id>"))?;
+    if let Some(ticket) = &args.plan {
+        let outcome =
+            smd_engine::restore_with_cancel(root, id, ticket, &CANCEL).map_err(Failure::stale)?;
+        if args.json {
+            emit(out, &outcome)?
+        } else {
+            writeln!(
+                out,
+                "{}  {}",
+                escaped(&outcome.message),
+                escaped(outcome.path.as_deref().unwrap_or_default())
+            )?
+        }
+        // A late signal must not report a committed restore as cancelled.
+        CANCEL.store(false, Ordering::Release);
+        if outcome.status == "review" {
+            return Ok(3);
+        }
+    } else {
+        let plan =
+            smd_engine::preview_restore_with_cancel(root, id, &CANCEL).map_err(Failure::stale)?;
+        if args.json {
+            emit(out, &plan)?
+        } else {
+            writeln!(
+                out,
+                "{}  {}",
+                t(zh, "仅预演，原位置", "Restore preview, original location"),
+                escaped(&plan.recovery.path)
+            )?;
+            writeln!(
+                out,
+                "{}  {}  --yes --plan {}",
+                t(zh, "同名不覆盖，过期时间", "No overwrite. Expires"),
+                plan.expires_at,
+                plan.plan_id
+            )?;
         }
     }
     Ok(0)
@@ -510,6 +566,7 @@ fn run(zh: bool) -> Result<u8> {
                 "bench" => bench(&args, &root, zh, &mut out),
                 "top" => top(&args, &root, &options, &mut out),
                 "history" | "journal" | "wake" => records(&args, &root, zh, &mut out),
+                "restore" => restore(&args, &root, zh, &mut out),
                 _ => clean::run(&args, &root, &options, &CANCEL, &mut out),
             };
         }

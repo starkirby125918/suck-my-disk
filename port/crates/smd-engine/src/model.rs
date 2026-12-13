@@ -175,6 +175,10 @@ pub struct Preview {
     pub expires_at: String,
     pub items: Vec<Item>,
     pub freed: u64,
+    #[serde(default)]
+    pub recycled_bytes: u64,
+    #[serde(default)]
+    pub linked_bytes: u64,
     pub warnings: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +194,22 @@ pub struct Outcome {
     pub free_before: u64,
     pub free_after: u64,
     pub action: String,
+    /// Legacy rows predate recovery receipts. Never infer them from paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recoveries: Vec<Recovery>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recovery {
+    pub id: String,
+    pub path: String,
+    pub restored: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePlan {
+    pub plan_id: String,
+    pub expires_at: String,
+    pub recovery: Recovery,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

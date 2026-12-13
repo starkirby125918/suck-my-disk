@@ -1,6 +1,9 @@
 //! Spawn isolated test processes. Never mutate the cargo test runner's
 //! environment or consult a real application database.
 use smd_engine::{Options, inspect, load, load_scan, refresh, save_scan};
+use smd_engine::{
+    clear_recent_roots, inspect_with_progress, recent_roots, remember_root, verify_recent_root,
+};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -31,6 +34,96 @@ fn isolated(test: &str, check: impl FnOnce(&Path)) {
     assert!(result.status.success(), "{result:?}");
     assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
     assert!(sandbox.path().join("smd-port/smd.sqlite").is_file());
+}
+
+#[test]
+fn recent_folders_are_explicit_bounded_and_cannot_authorize_a_replacement() {
+    isolated(
+        "recent_folders_are_explicit_bounded_and_cannot_authorize_a_replacement",
+        |root| {
+            let flag = AtomicBool::new(false);
+            let options = Options::default();
+            let dirs = (0..10)
+                .map(|i| root.join(format!("project {i}")))
+                .collect::<Vec<_>>();
+            for path in &dirs {
+                fs::create_dir(path).unwrap();
+            }
+            let scanned = inspect(&dirs[9], &options, &flag).unwrap();
+            assert!(recent_roots().unwrap().is_empty());
+            for path in &dirs {
+                remember_root(path).unwrap();
+            }
+            let rows = recent_roots().unwrap();
+            assert_eq!(rows, dirs[2..].iter().rev().cloned().collect::<Vec<_>>());
+            remember_root(&dirs[5]).unwrap();
+            assert_eq!(recent_roots().unwrap().len(), 8);
+            assert_eq!(recent_roots().unwrap()[0], dirs[5]);
+            verify_recent_root(&dirs[5]).unwrap();
+            fs::rename(&dirs[5], root.join("original")).unwrap();
+            fs::create_dir(&dirs[5]).unwrap();
+            assert!(verify_recent_root(&dirs[5]).is_err());
+            clear_recent_roots().unwrap();
+            assert!(recent_roots().unwrap().is_empty());
+            assert!(verify_recent_root(&dirs[9]).is_err());
+            assert_eq!(
+                load(&dirs[9], &options).unwrap().unwrap().generation,
+                scanned.generation
+            );
+        },
+    );
+}
+
+#[test]
+fn cancellation_from_progress_does_not_publish_or_replace_the_last_report() {
+    isolated(
+        "cancellation_from_progress_does_not_publish_or_replace_the_last_report",
+        |root| {
+            let stop = AtomicBool::new(false);
+            let options = Options::default();
+            let before = inspect(root, &options, &stop).unwrap();
+            fs::write(root.join("added"), b"x").unwrap();
+            let r = inspect_with_progress(root, &options, &stop, &|_| {
+                stop.store(true, std::sync::atomic::Ordering::Release)
+            });
+            assert!(r.is_err());
+            assert_eq!(
+                load(root, &options).unwrap().unwrap().generation,
+                before.generation
+            );
+        },
+    );
+}
+
+#[test]
+fn refuses_an_unrelated_process_target_without_prompting() {
+    isolated(
+        "refuses_an_unrelated_process_target_without_prompting",
+        |root| {
+            let stop = AtomicBool::new(false);
+            let file = root.join("demo.AppImage");
+            fs::write(&file, b"synthetic").unwrap();
+            let snapshot = inspect(root, &Options::default(), &stop).unwrap();
+            let item = snapshot
+                .report
+                .things
+                .iter()
+                .find(|t| t.kind == "app")
+                .unwrap()
+                .items
+                .first()
+                .unwrap();
+            for id in [&item.id[..], "art:../../", "invalid"] {
+                assert!(
+                    smd_engine::request_close(&snapshot, id, &stop, |_, _| panic!(
+                        "no such target"
+                    ))
+                    .is_err()
+                );
+            }
+            assert_eq!(fs::read(file).unwrap(), b"synthetic");
+        },
+    );
 }
 
 #[test]

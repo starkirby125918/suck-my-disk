@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 mod archive;
 mod stage;
-pub use stage::{StagedUpdate, rollback, stage};
+pub use stage::{StagedUpdate, rollback, stage, stage_checked};
 
 const MAX_METADATA: u64 = 64 * 1024;
 const MAX_PACKAGE: u64 = 64 << 20;

@@ -13,6 +13,7 @@ pub const HELP: &str = "smd — read-only scans and explicit cleanup plans
   smd hibernate <project>   | smd wake <project>
   smd uninstall <app> [--keep-app]
   smd journal | smd history | smd volumes
+  smd restore <recovery-id> [--root <dir>] [--yes --plan <id>]
   smd update --check <bundle> [--stage <new-directory>]
   smd --version | smd --help
 
@@ -20,6 +21,7 @@ Use --root <dir> for a report scope, --json for machine output, -- before dash-p
 Reports default to your home directory. Numbered selections require the same cached report.
 Cleanup commands preview by default (--dry-run). To confirm, repeat with --yes --plan <id>
 and the same root, omitting selection numbers. Wake only shows restore instructions.
+Restore uses a journal recovery ID, never a path. Without a receipt use the system Trash.
 Updates require a built-in verification key. Staging never launches or replaces the app.
 Exit codes are 0 success, 1 I/O error, 2 invalid arguments, 3 partial, 4 unsupported or stale, 130 interrupted.
 Intentionally skipped links and special entries do not cause exit code 3.";
@@ -35,12 +37,14 @@ pub const HELP_ZH: &str = "smd — 只读扫描与显式确认的清理计划
   smd hibernate <项目>   | smd wake <项目>
   smd uninstall <应用> [--keep-app]
   smd journal | smd history | smd volumes
+  smd restore <还原编号> [--root <目录>] [--yes --plan <编号>]
   smd update --check <本地更新包目录> [--stage <新目录>]
   smd --version | smd --help
 
 用 --root <目录> 设置报告范围，--json 输出机器可读数据，-- 后可传入短横线开头的名称。
 报告默认扫描主目录。按编号选择须使用同一份已缓存的报告。
 清理命令默认预演（--dry-run）。确认时保留原目录参数，去掉选择编号，追加 --yes --plan <编号>。
+还原编号来自 journal，不能指定任意路径。没有凭据时请通过系统回收站还原。
 离线更新须通过内置公钥验签。解包到新目录后不会启动或替换程序。
 wake 只显示恢复说明。退出码 0 成功，1 读写错误，2 参数错误，3 部分完成，4 不支持或已过期，130 中断。
 按规则跳过链接等项目不会触发退出码 3。";
@@ -98,7 +102,8 @@ impl Args {
                 return input.next().is_none().then_some(result);
             }
             "scan" => usize::MAX,
-            "top" | "bench" | "things" | "reclaim" | "hibernate" | "wake" | "uninstall" => 1,
+            "top" | "bench" | "things" | "reclaim" | "hibernate" | "wake" | "uninstall"
+            | "restore" => 1,
             "journal" | "history" | "apps" | "volumes" | "update" => 0,
             _ => return None,
         };
@@ -163,8 +168,8 @@ impl Args {
                 "--select" if cmd == "reclaim" => result.select = Some(numbers(input.next()?)?),
                 "--add" if cmd == "reclaim" => result.add = numbers(input.next()?)?,
                 "--remove" if cmd == "reclaim" => result.remove = numbers(input.next()?)?,
-                "--yes" | "--dry-run" if cleanup => {}
-                "--plan" if cleanup => {
+                "--yes" | "--dry-run" if cleanup || cmd == "restore" => {}
+                "--plan" if cleanup || cmd == "restore" => {
                     let id = input.next()?.into_string().ok()?;
                     if id.is_empty()
                         || id.starts_with('-')
@@ -181,6 +186,15 @@ impl Args {
             }
         }
         let supplied = !result.paths.is_empty();
+        if cmd == "restore"
+            && result
+                .paths
+                .first()
+                .and_then(|p| p.to_str())
+                .is_none_or(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return None;
+        }
         if (matches!(cmd, "hibernate" | "wake" | "uninstall") && !supplied)
             || (cmd == "update" && result.bundle.is_none())
             || (cmd == "scan" && !supplied && result.root.is_none())

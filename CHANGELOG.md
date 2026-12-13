@@ -10,9 +10,9 @@ All notable changes to SuckMyDisk. The format follows
 
 ### Added
 
-- **Windows and Linux `0.2.0-alpha.1` for this fork.** [Use the desktop or headless CLI](port/README.md) to scan local directories in parallel, rank entries and review projects, caches, media, models, large files, applications and browser data. Both interfaces share local snapshots, history and a journal.
-- **Cleanup now changes data.** A preview expires after ten minutes. The CLI requires `--yes --plan <id>`. Supported file actions use the system Trash. Tool cleanup and selected browser record erasure can be irreversible.
-- **Desktop and update checks.** Added a demo, folder map, timeline, optional file monitoring, and offline verification for local update bundles. Verification requires a trusted public key embedded at build time.
+- **Windows and Linux `0.3.0-beta.1` for this fork.** [The desktop app and standalone CLI](port/README.md) share a local index, history and journal. Windows users can install them separately without elevation. The GUI installer checks for WebView2.
+- **Review and recovery.** Previews show space moving to the Trash and bytes still linked elsewhere. Eligible Linux items have a recovery ID for `smd restore <id>` or the journal. Restores never overwrite an existing name. Windows opens the system Recycle Bin. CLI cleanup and restoration each require their own `--yes --plan <id>`. Tool cleanup and browser record erasure can be irreversible.
+- **Desktop.** Added recent folders, live scan counts and a separate confirmation to request exit from an eligible project program. This never retries cleanup automatically. Windows can open Installed apps. Settings can verify and stage a signed offline bundle if a trusted key was embedded at build time.
 
 ## [0.10.2] - 2026-12-01
 

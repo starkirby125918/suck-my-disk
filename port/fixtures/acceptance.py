@@ -70,6 +70,109 @@ class Scenarios(unittest.TestCase):
         self.call("things", code=1)
         self.assertEqual(self.sql("PRAGMA user_version")[0][0], 456)
 
+    def test_legacy_journal_survives_additive_upgrade(self):
+        self.sample()
+        self.call("things")
+        scope = self.sql("SELECT scope FROM snapshots")[0][0]
+        old = dict(ts="2026-12-12T00:00:00Z", itemId="old-id", label="legacy", action="trash",
+                   status="done", message="old data", path=None, restore=None, freeBefore=1, freeAfter=1)
+        self.sql("INSERT INTO journal(scope,data) VALUES(?,?)", (scope, json.dumps(old)))
+        self.sql("DROP TABLE recent")
+        self.sql("DROP TABLE recoveries")
+        self.sql("PRAGMA user_version=1")
+        self.assertEqual(self.call("journal"), [old])
+        self.assertEqual(self.sql("PRAGMA user_version"), [(2,)])
+        self.assertEqual(self.sql("PRAGMA integrity_check"), [("ok",)])
+        self.assertEqual(len(self.call("history")), 1)
+
+    def test_recovery_never_accepts_a_raw_path_or_missing_or_unconfirmed_ids(self):
+        target = self.sample()
+        for args in [[], ["../file"], [str(target)], ["0"*64, "--yes"],
+                     ["0"*64, "--plan", "abc"], ["0"*64, "--add", "1"]]:
+            self.call("restore", *args, code=2)
+        self.call("restore", "0"*64, code=4)
+        self.assertEqual(target.read_bytes(), b"synthetic application")
+
+    def test_conflicting_recovery_migration_rolls_back_before_mutation(self):
+        app = self.sample()
+        self.call("things")
+        self.sql("DROP TABLE recent")
+        self.sql("DROP TABLE recoveries")
+        self.sql("CREATE TABLE recoveries(scope TEXT,seq INTEGER)")
+        self.sql("PRAGMA user_version=1")
+        self.call("reclaim", "--dry-run", code=1)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(1,)])
+        self.assertEqual(self.sql("SELECT name FROM sqlite_schema WHERE name='recent'"), [])
+        self.assertTrue(app.exists())
+        self.assertFalse((self.data / "Trash").exists())
+
+    def test_broken_state_constraints_stop_cleanup_before_trash(self):
+        app = self.sample()
+        plan = self.plan(app)
+        self.sql("DROP TABLE recoveries")
+        self.sql("CREATE TABLE recoveries(id TEXT, scope TEXT, seq INTEGER, receipt TEXT, restored INTEGER)")
+        self.sql("CREATE INDEX recovery_scope ON recoveries(scope,seq)")
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        self.assertTrue(app.exists())
+        self.assertFalse((self.data / "Trash").exists())
+
+    @unittest.skipUnless(LINUX, "requires a private freedesktop Trash")
+    def test_journal_recovery_conflict_replay_and_foreign_scope(self):
+        target = self.sample("样本 % #.AppImage")
+        expected = hashlib.sha256(target.read_bytes()).digest()
+        outcome = self.call("reclaim", "--yes", "--plan", self.plan(target))[0]
+        recovery = outcome["recoveries"][0]
+        self.assertEqual(recovery["path"], str(target))
+        self.assertEqual(recovery, self.call("journal")[0]["recoveries"][0])
+        key = recovery["id"]
+        review = self.call("restore", key)
+        self.assertFalse(target.exists())
+        self.assertEqual(review["recovery"], recovery)
+        self.call("reclaim", "--yes", "--plan", review["planId"], code=4)
+        other = self.base / "other"
+        other.mkdir()
+        self.call("restore", key, "--yes", "--plan", review["planId"], root=other, code=4)
+        target.write_bytes(b"new owner")
+        self.call("restore", key, "--yes", "--plan", review["planId"], code=4)
+        self.assertEqual(target.read_bytes(), b"new owner")
+        target.rename(other / "other content")
+        self.call("restore", key, "--yes", "--plan", review["planId"], code=4)
+        retry = self.call("restore", key)
+        done = self.call("restore", key, "--yes", "--plan", retry["planId"])
+        self.assertEqual((done["status"], done["action"]), ("done", "restore"))
+        self.assertEqual(hashlib.sha256(target.read_bytes()).digest(), expected)
+        self.call("restore", key, code=4)
+        self.call("restore", key, "--yes", "--plan", retry["planId"], code=4)
+        self.assertEqual(self.call("journal")[-1]["recoveries"][0]["restored"], True)
+        self.assertEqual((other / "other content").read_bytes(), b"new owner")
+
+    @unittest.skipUnless(LINUX, "requires a private freedesktop Trash")
+    def test_altered_recovery_receipt_and_journal_are_rejected(self):
+        target = self.sample()
+        recovery = self.call("reclaim", "--yes", "--plan", self.plan(target))[0]["recoveries"][0]
+        key = recovery["id"]
+        original = self.sql("SELECT receipt FROM recoveries WHERE id=?", (key,))[0][0]
+        self.sql("UPDATE recoveries SET receipt=receipt || ' '")
+        self.call("restore", key, code=4)
+        self.sql("UPDATE recoveries SET receipt=?", (original,))
+        self.sql("UPDATE journal SET data=replace(data,'Studio.AppImage','Other.AppImage')")
+        self.call("restore", key, code=4)
+        self.assertFalse(target.exists())
+        self.assertEqual((self.data / "Trash/files" / target.name).read_bytes(), b"synthetic application")
+
+    @unittest.skipUnless(LINUX, "requires a private freedesktop Trash")
+    def test_competing_restore_confirmations_never_both_succeed(self):
+        app = self.sample()
+        key = self.call("reclaim", "--yes", "--plan", self.plan(app))[0]["recoveries"][0]["id"]
+        tickets = [self.call("restore", key)["planId"] for _ in range(2)]
+        def attempt(ticket):
+            return subprocess.run([CLI, "restore", key, "--root", self.root, "--yes", "--plan", ticket, "--json"],
+                                  env=self.env, cwd=self.base, capture_output=True, timeout=45).returncode
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(attempt, tickets)), [0, 4])
+        self.assertEqual(app.read_bytes(), b"synthetic application")
+        self.assertEqual(len([r for r in self.call("journal") if r["action"]=="restore" and r["status"]=="done"]), 1)
+
     def test_cache_only_preview_leaves_portable_application_and_preferences_intact(self):
         app = self.sample("Demo.AppImage")
         config = self.root / "Demo.AppImage.config/Demo"
@@ -302,6 +405,11 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(self.call("wake", "project")[0]["restore"], "npm ci")
         self.assertFalse(output.exists())
         self.assertEqual(self.call("wake", "proj"), [])
+        key = result[0]["recoveries"][0]["id"]
+        review = self.call("restore", key)
+        self.call("restore", key, "--yes", "--plan", review["planId"])
+        self.assertEqual((output / "lib").read_bytes(), b"x" * (21 << 20))
+        self.assertEqual((project / "package.json").read_text(), "{}")
 
     @unittest.skipUnless(LINUX, "private freedesktop Trash only")
     def test_in_use_file_is_skipped(self):

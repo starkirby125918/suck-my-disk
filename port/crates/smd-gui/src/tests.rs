@@ -82,6 +82,8 @@ fn plan() -> Pending {
         expires_at: String::new(),
         items: vec![],
         freed: 0,
+        recycled_bytes: 0,
+        linked_bytes: 0,
         warnings: vec![],
     };
     Pending {
@@ -112,12 +114,12 @@ fn preview_is_one_use_and_lost_after_rescan_or_mismatch() {
 fn neither_demo_nor_empty_launch_can_start_a_scan() {
     let mut session = Session::default();
     let flag = AtomicBool::new(false);
-    assert!(session.refresh(false, 30, &flag).unwrap().is_null());
-    assert!(session.refresh(false, 0, &flag).is_err());
+    assert!(session.refresh(false, 30, &flag, None).unwrap().is_null());
+    assert!(session.refresh(false, 0, &flag, None).is_err());
     session.demo = true;
     session.current = Some(plan());
     assert_eq!(
-        session.refresh(true, 30, &flag).unwrap(),
+        session.refresh(true, 30, &flag, None).unwrap(),
         json!({"demo":true})
     );
     assert!(session.live().is_err());
@@ -167,9 +169,41 @@ fn desktop_revoke_and_refresh() {
     let flag = AtomicBool::new(false);
     let mut s = Session {
         root: Some(root.clone()),
+        remember: true,
         ..Default::default()
     };
-    s.refresh(false, 30, &flag).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let capture = seen.clone();
+    let progress = Channel::new(move |body| {
+        let tauri::ipc::InvokeResponseBody::Json(raw) = body else {
+            panic!("Expected JSON counters")
+        };
+        capture
+            .lock()
+            .unwrap()
+            .push(serde_json::from_str::<Value>(&raw).unwrap());
+        Ok(())
+    });
+    let response = s.refresh(false, 30, &flag, Some(progress)).unwrap();
+    {
+        let counters = seen.lock().unwrap();
+        assert!(counters.len() >= 2);
+        assert_eq!(counters.first().unwrap()["files"], "0");
+        assert_eq!(counters.last().unwrap(), &response["summary"]);
+    }
+    let welcome = s.welcome().unwrap();
+    let epoch = welcome["epoch"].as_u64().unwrap();
+    assert_eq!(s.recent_at(epoch, 0).unwrap(), root);
+    assert!(s.recent_at(epoch, 1).is_err());
+    assert!(s.recent_at(epoch - 1, 0).is_err());
+    assert_eq!(s.journal_rows(root.clone()).unwrap()["rows"], json!([]));
+    smd_engine::clear_recent_roots().unwrap();
+    assert!(s.recent_at(epoch, 0).is_err());
+    assert!(
+        smd_engine::load(&root, &Options::default())
+            .unwrap()
+            .is_some()
+    );
     let snapshot = s.snapshot(s.epoch).unwrap();
     let id = snapshot
         .report
@@ -198,7 +232,7 @@ fn desktop_revoke_and_refresh() {
         smd_engine::load_preview(&root, &other.plan_id).unwrap();
     }
     smd_engine::discard(&root, &other.plan_id).unwrap();
-    s.refresh(false, 30, &flag).unwrap();
+    s.refresh(false, 30, &flag, None).unwrap();
     s.monitor = monitor::Monitor::for_index(&s.snapshot(s.epoch).unwrap().index);
     let start = s.epoch;
     let previous = s.snapshot(start).unwrap().generation.clone();
@@ -227,4 +261,13 @@ fn desktop_revoke_and_refresh() {
         fresh.generation
     );
     assert_eq!(fs::read(sample).unwrap(), b"fixture only");
+    s.clear();
+    smd_engine::remember_root(&root).unwrap();
+    let welcome = s.welcome().unwrap();
+    let epoch = welcome["epoch"].as_u64().unwrap();
+    fs::rename(&root, parent.join("moved")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(s.recent_at(epoch, 0).is_err());
+    assert!(s.snapshot.is_none());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
 }

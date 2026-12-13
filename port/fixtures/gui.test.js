@@ -218,7 +218,7 @@ async function app(responder, language = "en-US") {
   return {
     ...nodes, calls, run, state: run("ui"), document, tick,
     click(node, label) {
-      const button = node.find("button").find(b => b.textContent === label);
+      const button = node.find("button").find(b => b.textContent === label || b["aria-label"] === label);
       assert.ok(button, "button missing " + label);
       return button.click();
     },
@@ -233,7 +233,8 @@ test("empty launch, picker cancellation and language switches do not silently sc
   assert.match(x.content.textContent, /选择文件夹/);
   x.document.keydown({ key: "F5", preventDefault() {} });
   assert.deepEqual(x.calls.map(c => c.command), ["scan", "choose_folder"]);
-  assert.ok(x.calls.every(c => Object.keys(c.args).sort().join() === "days,zh"));
+  assert.ok(x.calls.every(c => Object.keys(c.args).sort().join() === "days,progress,zh"));
+  assert.ok(x.calls.every(c => typeof c.args.progress.onmessage === "function"));
 });
 
 test("native scan errors discard stale results and a later retry can succeed", async () => {
@@ -410,7 +411,7 @@ test("volume and disk-map requests never accept a client pathname", async () => 
   await x.run("navigate('disks')");
   await x.content.find("button").at(-1).click();
   assert.equal(x.calls.at(-1).command, "inspect_volume");
-  assert.deepEqual(Object.keys(x.calls.at(-1).args).sort(), ["days", "disk", "epoch", "zh"]);
+  assert.deepEqual(Object.keys(x.calls.at(-1).args).sort(), ["days", "disk", "epoch", "progress", "zh"]);
   await x.run("navigate('map')");
   assert.equal(JSON.stringify(x.calls.at(-1).args), '{"epoch":4,"node":0,"offset":0}');
 });
@@ -448,4 +449,338 @@ test("offline verification neither supplies a file path nor invokes staging or i
   assert.match(x.modal.textContent, /digest/);
   await x.click(x.modal, "Done");
   assert.deepEqual(x.calls.map(c => c.command), ["scan", "check_update", "check_update"]);
+});
+
+test("home and recent selection send only native commands and scoped indexes", async () => {
+  const welcome = { welcome: true, epoch: 8, available: true, roots: ["/demo/app", "/tmp/演示"] };
+  const x = await app((command, args) => {
+    if (command === "scan" || command === "new_scan") return welcome;
+    if (command === "scan_recent") {
+      assert.deepEqual(Object.keys(args).sort(), ["days", "epoch", "index", "progress", "zh"]);
+      assert.equal(args.epoch, 8);
+      assert.equal(args.index, 1);
+      return sample();
+    }
+    if (command === "scan_home") return sample();
+    throw new Error(command);
+  });
+  assert.match(x.content.textContent, /Recently scanned/);
+  assert.equal(x.state.data, null);
+  assert.deepEqual(x.calls.map(c => c.command), ["scan"]);
+  await x.click(x.content, "/tmp/演示");
+  assert.ok(x.state.data);
+  await x.click(x.toolbar, "New scan");
+  assert.equal(x.state.data, null);
+  await x.click(x.content, "Scan home folder");
+  assert.ok(x.state.data);
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "scan_recent", "new_scan", "scan_home"]);
+  assert.deepEqual(Object.keys(x.calls.at(-1).args).sort(), ["days", "progress", "zh"]);
+});
+
+test("recent paths are inert text and clearing shortcuts is an explicit action", async () => {
+  const root = "/tmp/<b>example</b>";
+  const x = await app(command => command === "scan"
+    ? { welcome: true, epoch: 4, available: true, roots: [root] }
+    : null, "zh-CN");
+  assert.equal(x.content.find("b").length, 0);
+  assert.ok(x.content.textContent.includes(root));
+  await x.click(x.content, "清空列表");
+  await x.click(x.modal, "取消");
+  assert.ok(x.content.textContent.includes(root));
+  assert.equal(x.calls.length, 1);
+  await x.click(x.content, "清空列表");
+  await x.click(x.modal, "清空列表");
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "clear_recent"]);
+  assert.equal(x.content.textContent.includes(root), false);
+  assert.equal(JSON.stringify(x.calls.at(-1).args), "{}");
+});
+
+test("live counters use exact strings without a fictional percentage", async () => {
+  let complete;
+  const x = await app(() => new Promise(resolve => {complete = resolve;}));
+  const bridge = x.calls[0].args.progress;
+  bridge.onmessage({ files: "9007199254740993", directories: "54", allocated_bytes: "345000" });
+  assert.match(x.modal.textContent, /9,007,199,254,740,993/);
+  assert.match(x.modal.textContent, /54/);
+  assert.match(x.modal.textContent, /345 KB/);
+  assert.doesNotMatch(x.modal.textContent, /%/);
+  const report = sample();
+  complete(report);
+  await flush();
+  assert.equal(x.modal.open, false);
+  assert.equal(x.state.data.root, report.root);
+});
+
+function journalSample(windows = false) {
+  return { epoch: 42, windows, root: "/tmp/tree", rows: [{
+    status: "done", label: "Sample", path: "/tmp/tree/item", ts: new Date().toISOString(), action: "trash",
+    message: "", freeBefore: "2147483648", freeAfter: "2147483648",
+    recoveries: windows ? [] : [
+      { id: "0", path: "/tmp/tree/item", restored: false },
+      { id: "", path: "/tmp/tree/older", restored: true },
+    ],
+  }] };
+}
+
+test("journal can be opened with no scan, restoration stays scoped to one native receipt", async () => {
+  const journal = journalSample();
+  const x = await app((command, args) => {
+    if (command === "scan") return { welcome: true, roots: [], available: true };
+    if (command === "journal") return journal;
+    if (command === "restore_entry") {
+      assert.deepEqual(JSON.parse(JSON.stringify(args)), { epoch: 42, index: 0, zh: false });
+      const row = journal.rows[0];
+      row.recoveries[0].restored = true;
+      return { ...row, action: "restore", status: "done", recoveries: [] };
+    }
+    throw new Error(command);
+  });
+  await x.click(x.content, "Open a folder’s journal");
+  assert.equal(x.calls.at(-1).args.source, "choose");
+  assert.equal(x.state.data, null);
+  assert.equal(x.content.find("button").filter(b => b.textContent === "Restore to original location").length, 1);
+  await x.click(x.content, "Restore to original location");
+  await x.click(x.modal, "View journal");
+  assert.equal(x.calls.at(-1).args.source, "reload");
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "journal", "restore_entry", "journal"]);
+  assert.doesNotMatch(x.content.textContent, /Restore to original location/);
+  assert.equal(x.state.page, "journal");
+});
+
+test("declined native restore keeps the journal while a failed restore invalidates cleanup", async () => {
+  let fail = false;
+  const x = await app((command, args) => {
+    if (command === "scan") return sample();
+    if (command === "journal") return journalSample();
+    if (command === "restore_entry" && fail) throw new Error("A file is already there");
+    return null;
+  });
+  await x.run("navigate('journal')");
+  await x.click(x.content, "Restore to original location");
+  assert.equal(x.state.page, "journal");
+  assert.equal(x.state.stale, false);
+  fail = true;
+  await x.click(x.content, "Restore to original location");
+  assert.match(x.alert.textContent, /already there/);
+  assert.equal(x.state.stale, true);
+  assert.equal(x.state.page, "journal");
+  await x.run("restoreEntry({ id: '/tmp/x', restored: false })");
+  await x.run("restoreEntry({ id: '9007199254740993', restored: false })");
+  await x.run("restoreEntry({ id: '0', restored: true })");
+  assert.equal(x.calls.filter(c => c.command === "restore_entry").length, 2);
+});
+
+test("system launches allow only the fixed Trash or installed-apps destinations", async () => {
+  const x = await app(command => {
+    if (command === "journal") return journalSample(true);
+    if (command === "scan") return { ...sample(), windows: true };
+    return null;
+  });
+  await x.run("navigate('app')");
+  await x.click(x.content, "Open Installed apps");
+  await x.run("navigate('journal')");
+  assert.doesNotMatch(x.content.textContent, /Restore to original location/);
+  await x.click(x.content, "Open Recycle Bin");
+  await x.run("openSystem('file:///private')");
+  const requests = x.calls.filter(c => c.command === "open_system");
+  assert.deepEqual(requests.map(c => JSON.stringify(c.args)), ['{"page":"apps"}', '{"page":"trash"}']);
+  const linux = await app(command => command === "journal" ? journalSample(false) : sample());
+  await linux.run("openSystem('apps')");
+  await linux.run("navigate('journal')");
+  await linux.click(linux.content, "Open Trash");
+  assert.deepEqual(linux.calls.map(c => c.command), ["scan", "journal", "open_system"]);
+});
+
+test("irreversible actions require explicit acknowledgement and disk changes veto the confirmation", async () => {
+  const data = sample(), item = data.report.things[0].items[0];
+  Object.assign(item, { tier: "4", action: { erase: { db: "/tmp/History", sql: ["private-statement"] } } });
+  const x = await app(command => {
+    if (command === "preview") return { items: [item], warnings: [], freed: "0", planId: "opaque" };
+    return data;
+  });
+  x.state.picked.add(item.id);
+  await x.run("preview()");
+  assert.match(x.modal.textContent, /Irreversible/);
+  assert.doesNotMatch(x.modal.textContent, /private-statement/);
+  const confirm = x.document.getElementById("confirm-action");
+  const ack = x.modal.find("input").find(c => c.type === "checkbox");
+  assert.equal(confirm.disabled, true);
+  ack.checked = true;
+  ack.onchange();
+  assert.equal(confirm.disabled, false);
+  x.state.stale = true;
+  x.run("showFreshness()");
+  ack.onchange();
+  assert.equal(confirm.disabled, true);
+  await confirm.click();
+  assert.equal(x.calls.some(c => c.command === "confirm"), false);
+});
+
+test("verified update requires a second choice and staging accepts only an opaque ticket", async () => {
+  const x = await app((command, args) => {
+    if (command === "scan") return null;
+    if (command === "stage_update") return { version: "2.0", directory: "/isolated/stage" };
+    return args.verify ? { archive: "release.zip", bytes: "2048", version: "2.0", sha256: "test", ticket: 9 }
+      : { version: "1", trusted: true };
+  });
+  await x.run("navigate('settings')");
+  await x.click(x.content, "Choose release folder and verify");
+  assert.equal(x.calls.filter(c => c.command === "stage_update").length, 0);
+  await x.click(x.modal, "Choose staging folder");
+  assert.equal(JSON.stringify(x.calls.at(-1).args), '{"ticket":9,"zh":false}');
+  assert.equal(x.calls.at(-1).command, "stage_update");
+  assert.match(x.modal.textContent, /\/isolated\/stage/);
+  assert.match(x.modal.textContent, /No installation/);
+});
+
+test("simulated recovery is isolated per disk, single-use and survives a language switch", async () => {
+  const x = await app(() => ({ demo: true }));
+  await x.run("preview()");
+  await x.click(x.modal, "Simulate");
+  await x.click(x.modal, "Done and refresh");
+  const after = BigInt(x.state.data.summary.allocated_bytes);
+  await x.run("navigate('journal')");
+  await x.run("toggleLanguage()");
+  const receipt = x.state.rows[0].recoveries[0];
+  await x.click(x.content, "还原到原位置");
+  await x.click(x.modal, "模拟还原");
+  await x.click(x.modal, "查看日志");
+  assert.ok(receipt.restored);
+  assert.ok(BigInt(x.state.data.summary.allocated_bytes) > after);
+  assert.equal(x.state.rows.length, 3);
+  assert.throws(() => x.state.demo.restore(receipt));
+  await x.run("navigate('disks')");
+  await x.content.find("button").at(-1).click();
+  assert.throws(() => x.state.demo.restore(receipt));
+  await x.run("navigate('journal')");
+  assert.equal(x.state.rows.length, 0);
+  assert.deepEqual(x.calls.map(c => c.command), ["scan"]);
+});
+
+test("mapAddsOnlyListedItems", async () => {
+  const data = sample();
+  const item = data.report.things[0].items[0];
+  Object.assign(item, {
+    path: "/tmp/example", action: { compound: { actions: [
+      { deleteAll: { paths: ["/tmp/example", "/tmp/cache"] } },
+      { trash: { path: "/tmp/archive" } },
+    ] } },
+  });
+  data.report.things[0].items.push({
+    ...item, path: "/tmp/protected", tier: "3", id: "protected",
+  });
+  const decoded = Disk.decode(data);
+  assert.equal(decoded.paths.get("/tmp/example").length, 1);
+  for (const selected of ["/tmp/example", "/tmp/cache", "/tmp/archive"]) {
+    assert.deepEqual(decoded.paths.get(selected), [item]);
+  }
+  for (const other of ["/tmp", "/tmp/example/child", "/tmp/example-extra", "/tmp/protected"]) {
+    assert.ok(!decoded.paths.has(other));
+  }
+  const x = await app((command, args) => {
+    if (command === "scan") return data;
+    if (command === "listing") return args.node === 0
+      ? { count: 1, rows: [{ node: 3, path: "/tmp/cache", name: "cache", isDir: true, bytes: "321" }] }
+      : { count: 0, rows: [] };
+  });
+  await x.run("navigate('map')");
+  await x.run("openPage([...ui.stack, ui.listing.rows[0]], 0)");
+  const boxes = x.content.find("input").filter(b => b.dataset.candidate);
+  assert.deepEqual(boxes.map(b => b.dataset.candidate), ["safe"]);
+  boxes[0].checked = true;
+  boxes[0].onchange();
+  assert.deepEqual([...x.state.picked], ["safe"]);
+  assert.equal(JSON.stringify(x.calls.at(-1).args), '{"epoch":4,"node":3,"offset":0}');
+});
+
+test("review reports deduplicated Trash allocation and hard links without adding them to immediate savings", async () => {
+  const data = sample();
+  const x = await app(command => {
+    if (command === "scan") return data;
+    if (command === "preview") return {
+      items: data.report.things[0].items, warnings: [], freed: "0", planId: "opaque",
+      recycledBytes: "9007199254740993", linkedBytes: "1099511627776",
+    };
+  });
+  x.state.picked.add("safe");
+  await x.run("navigate('largeFile')");
+  assert.match(x.selection.textContent, /Item sizes 4.1 KB/);
+  assert.match(x.selection.textContent, /Immediate savings 0 B/);
+  await x.run("preview()");
+  assert.match(x.modal.textContent, /Immediate savings0 B/);
+  assert.match(x.modal.textContent, /Moving to Trash9 PB/);
+  assert.ok(x.modal.find("span").some(n => n.title === "9,007,199,254,740,993 B"));
+  assert.match(x.modal.textContent, /1.1 TB still has hard links elsewhere/);
+  assert.equal(x.document.getElementById("confirm-action").disabled, false);
+});
+
+test("entering demo releases real paths and a cancelled picker does not replace the current result", async () => {
+  const x = await app(command => command === "scan" ? sample() : null);
+  const data = x.state.data;
+  await x.run("scan('choose_folder')");
+  assert.equal(x.state.data, data);
+  x.state.log = { root: "/private/file" };
+  x.state.recent = { roots: ["/private/file"] };
+  x.state.listing = { rows: ["/private/file"] };
+  x.state.stack = ["/private/file"];
+  x.state.disks = { disks: ["/private/file"] };
+  await x.run("setDemo(true)");
+  assert.ok(x.state.demo);
+  for (const key of ["recent", "listing", "disks", "log"]) assert.equal(x.state[key], null);
+  assert.equal(x.state.stack.length, 0);
+  assert.equal(x.state.data.root, "/Studio");
+  assert.throws(() => x.run("invoke('scan_home')"), /Offline demo/);
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "choose_folder", "set_demo"]);
+});
+
+function projectSample() {
+  const data = sample();
+  const target = "/tmp/演示/target";
+  data.report.things.push({ kind: "project", title: "sample", bytes: "30000000", items: [{
+    id: "art:" + target, label: "target", tier: "1", path: target, bytes: "30000000",
+    restore: "cargo build", action: { delete: { path: target } }, warnings: [], covers: [],
+  }] });
+  return data;
+}
+
+test("program exit uses only a selected report row and never retries cleanup", async () => {
+  const x = await app((command, args) => {
+    if (command === "scan") return projectSample();
+    if (command === "request_close") {
+      assert.equal(JSON.stringify(args), '{"selection":{"epoch":4,"index":1}}');
+      return true;
+    }
+    throw new Error("Unexpected command " + command);
+  });
+  await x.run("navigate('project')");
+  const box = x.content.find("input").find(b => b.type === "checkbox");
+  const action = x.content.find("button").find(b => b.textContent === "Request program exit");
+  await action.click();
+  assert.equal(x.calls.length, 1);
+  box.checked = true;
+  box.onchange();
+  await action.click();
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "request_close", "scan"]);
+  assert.match(x.modal.textContent, /No cleanup was performed/);
+  assert.equal(x.state.picked.size, 0);
+});
+
+test("stale, cancelled or ineligible exit requests never trigger a scan or a cleanup", async () => {
+  const x = await app(command => command === "scan" ? projectSample() : false);
+  await x.run("navigate('project')");
+  const box = x.content.find("input").find(b => b.type === "checkbox");
+  box.checked = true;
+  box.onchange();
+  await x.click(x.content, "Request program exit");
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "request_close"]);
+  x.state.stale = true;
+  await x.click(x.content, "Request program exit");
+  x.state.stale = false;
+  x.state.data.external = true;
+  await x.click(x.content, "Request program exit");
+  x.state.data.external = false;
+  const row = x.state.data.items.get(box.dataset.candidate);
+  row.restore = null;
+  await x.click(x.content, "Request program exit");
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "request_close"]);
 });

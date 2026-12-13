@@ -1,4 +1,27 @@
 use super::*;
+#[test]
+fn selected_siblings_count_shared_storage_once_and_keep_outside_references() {
+    let f = tempfile::tempdir().unwrap();
+    let root = f.path().join("tree");
+    let a = root.join("one");
+    let b = root.join("two");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    fs::write(a.join("payload"), vec![1; 100_000]).unwrap();
+    fs::hard_link(a.join("payload"), b.join("peer")).unwrap();
+    let scan = || smd_platform::index(&root, 2, &AtomicBool::new(false)).unwrap();
+    let index = scan();
+    let both = vec![
+        item("a", a.to_str().unwrap()),
+        item("b", b.to_str().unwrap()),
+    ];
+    let bytes = index.summary.allocated_bytes;
+    assert!(bytes > 0);
+    assert_eq!(recycle_totals(&index, &both[..1]).unwrap(), (bytes, bytes));
+    assert_eq!(recycle_totals(&index, &both).unwrap(), (bytes, 0));
+    fs::hard_link(a.join("payload"), f.path().join("outside")).unwrap();
+    assert_eq!(recycle_totals(&scan(), &both).unwrap(), (bytes, bytes));
+}
 use std::fs;
 
 fn item(id: &str, path: &str) -> Item {
@@ -35,6 +58,7 @@ fn outcome() -> Outcome {
         free_before: 0,
         free_after: 0,
         action: "compound".into(),
+        recoveries: Vec::new(),
     }
 }
 

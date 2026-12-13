@@ -1,23 +1,26 @@
 "use strict";
 
 // Synthetic data only. There is no Tauri import or native command in this module.
-function createDemo(zh) {
-  const volumes = [sampleDisk(zh, false), sampleDisk(zh, true)];
-  let disk = volumes[0];
+function createDemo(zh, previous) {
+  const state = previous?.state ?? { index: 0, disks: [{}, {}] };
+  const volumes = state.disks.map((memory, index) => sampleDisk(zh, index === 1, memory));
+  let disk = volumes[state.index];
   return {
+    state,
     get history() { return disk.history; },
     get journal() { return disk.journal; },
     get disks() { return { epoch: 1, disks: volumes.map(({ path, free }) => ({ path, free })) }; },
     scan(index) {
-      if (index !== undefined) disk = volumes[index];
+      if (index !== undefined) disk = volumes[state.index = index];
       return disk.scan();
     },
     listing: node => disk.listing(node),
     run: (...args) => disk.run(...args),
+    restore: recovery => disk.restore(recovery),
   };
 }
 
-function sampleDisk(zh, external) {
+function sampleDisk(zh, external, memory) {
   const L = (cn, en) => zh ? cn : en;
   const root = external ? "/Studio SSD" : "/Studio";
   const gb = n => String(Math.round(n * 1e9));
@@ -49,8 +52,8 @@ function sampleDisk(zh, external) {
     return { id: suffix, title, kind, path, bytes: item.bytes, items: [item] };
   });
   const history = [];
-  const journal = [];
-  const removed = new Set();
+  const journal = memory.journal ??= [];
+  const removed = memory.removed ??= new Set();
   let folders;
   function scan() {
     const things = entries.filter(t => !removed.has(t.items[0].id));
@@ -84,7 +87,7 @@ function sampleDisk(zh, external) {
       scanned: allocated, things,
     };
     const today = history.at(-1);
-    today.things = today.things.filter(row => things.some(thing => thing.id === row.id));
+    today.things = things.map(({ id, kind, title, bytes }) => ({ id, kind, title, bytes }));
     today.categories = categoriesOf(today.things);
     today.scanned = allocated;
     return { root, epoch: 1, summary, report, external };
@@ -117,6 +120,7 @@ function sampleDisk(zh, external) {
         itemId: item.id, ts: new Date().toISOString(), status: "done", path: item.path,
         label: item.label, action: "trash", freeBefore: free, freeAfter: free,
         message: L("仅模拟移入回收站", "Simulated move to Trash."),
+        recoveries: [{ id: String(journal.length), path: item.path, restored: false }],
       };
       removed.add(item.id);
       journal.unshift(row);
@@ -126,5 +130,18 @@ function sampleDisk(zh, external) {
     return outcomes;
   }
 
-  return { scan, history, journal, listing, run, free, path: root };
+  function restore(recovery) {
+    const source = journal.find(row => row.recoveries?.includes(recovery));
+    if (!source || recovery.restored || !removed.delete(source.itemId)) throw new Error(L("此项已不可还原", "This item is unavailable."));
+    recovery.restored = true;
+    const row = {
+      itemId: source.itemId, ts: new Date().toISOString(), status: "restored", path: source.path,
+      label: source.label, action: "restore", freeBefore: free, freeAfter: free,
+      message: L("模拟还原完成", "Simulated restore complete."),
+    };
+    journal.unshift(row);
+    return row;
+  }
+
+  return { scan, history, journal, listing, run, restore, free, path: root };
 }

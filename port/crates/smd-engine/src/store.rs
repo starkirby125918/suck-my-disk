@@ -86,6 +86,105 @@ fn redirected(meta: &fs::Metadata) -> bool {
     }
 }
 
+const INITIAL: &[(&str, &str)] = &[
+    (
+        "snapshots",
+        "CREATE TABLE snapshots(scope TEXT PRIMARY KEY, stamp INTEGER NOT NULL, checksum TEXT NOT NULL, data BLOB NOT NULL)",
+    ),
+    (
+        "history",
+        "CREATE TABLE history(scope TEXT NOT NULL, day TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,day))",
+    ),
+    (
+        "plans",
+        "CREATE TABLE plans(id TEXT PRIMARY KEY,scope TEXT NOT NULL,expires INTEGER NOT NULL,body TEXT NOT NULL)",
+    ),
+    (
+        "journal",
+        "CREATE TABLE journal(seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, data TEXT NOT NULL)",
+    ),
+    (
+        "journal_scope",
+        "CREATE INDEX journal_scope ON journal(scope,seq)",
+    ),
+];
+const RECOVERY: &[(&str, &str)] = &[
+    (
+        "recent",
+        "CREATE TABLE recent(seq INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, scope TEXT NOT NULL)",
+    ),
+    (
+        "recoveries",
+        "CREATE TABLE recoveries(id TEXT PRIMARY KEY, scope TEXT NOT NULL, seq INTEGER NOT NULL, receipt TEXT NOT NULL, restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)))",
+    ),
+    (
+        "recovery_scope",
+        "CREATE INDEX recovery_scope ON recoveries(scope,seq)",
+    ),
+];
+
+fn version(conn: &Connection) -> Result<i64, String> {
+    let v = conn
+        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+        .map_err(msg)?;
+    if !(0..=2).contains(&v) {
+        return Err("Unsupported state version / 数据库版本不兼容".into());
+    }
+    Ok(v)
+}
+
+fn verify_schema(conn: &Connection) -> Result<(), String> {
+    // Only our own unmodified schema is supported. Check constraints as
+    // well as column names before a user file can move to the Trash.
+    let normalize = |s: &str| {
+        s.split_ascii_whitespace()
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let mut schema = conn
+        .prepare("SELECT sql FROM sqlite_schema WHERE name=?1 AND type IN ('table','index')")
+        .map_err(msg)?;
+    for (name, ddl) in INITIAL.iter().chain(RECOVERY) {
+        let actual: String = schema.query_row([name], |row| row.get(0)).map_err(msg)?;
+        if normalize(&actual) != normalize(ddl) {
+            return Err(format!(
+                "Unexpected state schema / 本地数据库结构异常 ({name})"
+            ));
+        }
+    }
+    let trigger: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(msg)?;
+    if trigger {
+        return Err("Unexpected state trigger / 本地数据库含未知触发器".into());
+    }
+    Ok(())
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(msg)?;
+    let v = version(&tx)?;
+    if v == 0 {
+        for (_, ddl) in INITIAL {
+            tx.execute(ddl, []).map_err(msg)?;
+        }
+    }
+    if v < 2 {
+        for (_, ddl) in RECOVERY {
+            tx.execute(ddl, []).map_err(msg)?;
+        }
+        tx.execute_batch("PRAGMA user_version=2").map_err(msg)?;
+    }
+    verify_schema(&tx)?;
+    tx.commit().map_err(msg)
+}
+
 pub(crate) fn db() -> Result<Connection, String> {
     let dir = state()?;
     let file = dir.join("smd.sqlite");
@@ -119,7 +218,7 @@ pub(crate) fn db() -> Result<Connection, String> {
             }
         }
     }
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         file,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
@@ -129,22 +228,13 @@ pub(crate) fn db() -> Result<Connection, String> {
     conn.busy_timeout(Duration::from_secs(3)).map_err(msg)?;
     conn.execute_batch("PRAGMA trusted_schema=OFF;")
         .map_err(msg)?;
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(msg)?;
-    if !matches!(version, 0 | 1) {
-        return Err("Unsupported state version / 数据库版本不兼容".into());
-    }
+    let existing = version(&conn)?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
         .map_err(msg)?;
-    if version == 0 {
-        conn.execute_batch("BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS snapshots(scope TEXT PRIMARY KEY, stamp INTEGER NOT NULL, checksum TEXT NOT NULL, data BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS history(scope TEXT NOT NULL, day TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,day));
-        CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,scope TEXT NOT NULL,expires INTEGER NOT NULL,body TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, data TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS journal_scope ON journal(scope,seq);
-        PRAGMA user_version=1; COMMIT;").map_err(msg)?;
+    if existing < 2 {
+        migrate(&mut conn)?;
+    } else {
+        verify_schema(&conn)?;
     }
     Ok(conn)
 }
@@ -445,10 +535,21 @@ pub fn refresh(
     Ok(scan)
 }
 pub fn inspect(root: &Path, options: &Options, cancel: &AtomicBool) -> Result<Snapshot, String> {
+    inspect_with_progress(root, options, cancel, &|_| {})
+}
+
+pub fn inspect_with_progress(
+    root: &Path,
+    options: &Options,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(&Summary),
+) -> Result<Snapshot, String> {
     let (volume, _) = smd_platform::fingerprint(root).map_err(msg)?;
     let _lock = lock(&volume)?;
     let key = scope(root)?;
-    let scan = fresh(root, options, cancel)?;
+    let index =
+        smd_platform::index_with_progress(root, options.threads, cancel, progress).map_err(msg)?;
+    let scan = from_index(index, options, cancel)?;
     if key != scope(root)? || volume != scan.index.volume_id {
         return Err("Root changed / 扫描根已变化".into());
     }
@@ -478,4 +579,60 @@ pub fn journal(root: &Path) -> Result<Vec<Outcome>, String> {
         "SELECT data FROM journal WHERE scope=?1 ORDER BY seq DESC LIMIT 500",
         root,
     )
+}
+
+/// Only explicit GUI selections are remembered. Never probe removable or
+/// network locations just to populate a welcome screen.
+pub fn recent_roots() -> Result<Vec<PathBuf>, String> {
+    let conn = db()?;
+    let mut stmt = conn
+        .prepare("SELECT path FROM recent ORDER BY seq DESC LIMIT 8")
+        .map_err(msg)?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(msg)?;
+    rows.map(|r| r.map(PathBuf::from).map_err(msg)).collect()
+}
+
+pub fn remember_root(root: &Path) -> Result<(), String> {
+    let path = std::path::absolute(root).map_err(msg)?;
+    let name = path
+        .to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or("Invalid recent path")?;
+    let key = scope(&path)?;
+    let mut conn = db()?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(msg)?;
+    tx.execute("DELETE FROM recent WHERE scope=?1", [&key])
+        .map_err(msg)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO recent(path,scope) VALUES(?1,?2)",
+        params![name, key],
+    )
+    .map_err(msg)?;
+    tx.execute(
+        "DELETE FROM recent WHERE seq NOT IN (SELECT seq FROM recent ORDER BY seq DESC LIMIT 8)",
+        [],
+    )
+    .map_err(msg)?;
+    tx.commit().map_err(msg)
+}
+
+pub fn verify_recent_root(root: &Path) -> Result<(), String> {
+    let expected: String = db()?
+        .query_row(
+            "SELECT scope FROM recent WHERE path=?1",
+            [root.to_str().ok_or("Invalid recent path")?],
+            |r| r.get(0),
+        )
+        .map_err(msg)?;
+    if expected != scope(root)? {
+        return Err("Folder replaced. Select it again / 目录已替换，请重新选择".into());
+    }
+    Ok(())
+}
+
+pub fn clear_recent_roots() -> Result<(), String> {
+    db()?.execute("DELETE FROM recent", []).map_err(msg)?;
+    Ok(())
 }

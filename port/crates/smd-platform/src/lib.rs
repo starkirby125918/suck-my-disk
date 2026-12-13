@@ -1,6 +1,7 @@
 //! Platform-specific metadata behind one read-only, single-volume traversal.
 
 pub mod refresh;
+pub mod request_close;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -63,6 +64,7 @@ fn checked_parent(index: &Index, node: &Node) -> io::Result<(native::Volume, Dir
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
         || node.path.iter().any(private_name)
+        || node.path.ancestors().any(is_trash)
         || node.incomplete
         || node.links == 0
     {
@@ -96,7 +98,7 @@ fn checked_parent(index: &Index, node: &Node) -> io::Result<(native::Volume, Dir
 /// authorization to move an item.
 pub fn fingerprint(path: &Path) -> io::Result<(String, u128)> {
     let absolute = std::path::absolute(path)?;
-    if absolute.iter().any(private_name) {
+    if absolute.iter().any(private_name) || absolute.ancestors().any(is_trash) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     match native::open_root(&absolute) {
@@ -114,6 +116,21 @@ pub fn fingerprint(path: &Path) -> io::Result<(String, u128)> {
 /// The executor also enforces policy (Git, process use and user confirmation).
 /// This backend has no permanent deletion fallback.
 pub fn recycle(snapshot: &Index, node: &Node) -> io::Result<()> {
+    recycle_with_receipt(snapshot, node).map(|_| ())
+}
+
+/// A record of observed identities, never an authorization to restore an
+/// arbitrary path. The caller must also bind the receipt to its journal row.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecycleReceipt {
+    pub original: PathBuf,
+    #[cfg(target_os = "linux")]
+    proof: native::RestoreProof,
+}
+
+/// None means recycling completed but only the system Trash can restore it.
+pub fn recycle_with_receipt(snapshot: &Index, node: &Node) -> io::Result<Option<RecycleReceipt>> {
     let (volume, directory) = checked_parent(snapshot, node)?;
     let changed = || io::Error::other("target changed or is not safe to recycle");
     let git = |path: &Path| path.iter().any(|part| part.eq_ignore_ascii_case(".git"));
@@ -150,7 +167,70 @@ pub fn recycle(snapshot: &Index, node: &Node) -> io::Result<()> {
             return Err(changed());
         }
     }
-    native::recycle(&volume, &directory, node)
+    #[cfg(target_os = "linux")]
+    {
+        native::recycle(&volume, &directory, node)
+    }
+    #[cfg(windows)]
+    {
+        native::recycle(&volume, &directory, node).map(|_| None)
+    }
+}
+
+/// Check the original parent, destination and corresponding Trash entry
+/// without creating any directories or moving any files.
+pub fn validate_restore(root: &Path, receipt: &RecycleReceipt) -> io::Result<()> {
+    validate_restore_with_cancel(root, receipt, &AtomicBool::new(false))
+}
+
+pub fn validate_restore_with_cancel(
+    root: &Path,
+    receipt: &RecycleReceipt,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    check(cancel)?;
+    native::restore(root, receipt, false, cancel).map(drop)
+}
+
+/// A successful rename is a committed restore. If the OS cannot confirm
+/// post-move cleanup, the caller must not retry or reuse the receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreStatus {
+    Restored,
+    NeedsReview(String),
+}
+
+/// Compatibility API. Use restore_with_cancel to receive post-move warnings.
+pub fn restore(root: &Path, receipt: &RecycleReceipt) -> io::Result<()> {
+    restore_with_cancel(root, receipt, &AtomicBool::new(false)).map(drop)
+}
+
+/// An error means the payload was not renamed. Cancellation is checked up
+/// to the rename. Once moved, verification and metadata cleanup run to completion.
+pub fn restore_with_cancel(
+    root: &Path,
+    receipt: &RecycleReceipt,
+    cancel: &AtomicBool,
+) -> io::Result<RestoreStatus> {
+    check(cancel)?;
+    native::restore(root, receipt, true, cancel)
+}
+
+/// Ask the desktop to open its fixed, system-owned Trash view. No paths
+/// or commands are accepted from a caller or recovered from a receipt.
+pub fn open_trash() -> io::Result<()> {
+    native::open_trash()
+}
+
+pub fn open_apps() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        native::open_apps()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 fn check(cancel: &AtomicBool) -> io::Result<()> {
@@ -186,6 +266,22 @@ fn private_name(name: &std::ffi::OsStr) -> bool {
         || lower.starts_with("onedrive - ")
 }
 
+// Keep already recycled data out of the index, even when users configure a
+// custom XDG data directory or choose a subfolder of Trash as their root.
+fn is_trash(path: &Path) -> bool {
+    if !path.ends_with("Trash") {
+        return false;
+    }
+    if path.ends_with(".local/share/Trash") {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+        return data.is_absolute() && path.parent() == Some(data.as_path());
+    }
+    false
+}
+
 struct Job {
     path: PathBuf,
     // The position in the collector's vector and the object we inspected there.
@@ -205,17 +301,27 @@ fn list(
     cancel: &AtomicBool,
     state: Option<&Path>,
 ) -> io::Result<Listing> {
+    // Incremental refresh merges a full listing at a time.
+    read_batches(volume, job, cancel, state, |_| Ok(()))
+}
+
+const BATCH_SIZE: usize = 512;
+
+fn read_batches(
+    volume: &native::Volume,
+    job: &Job,
+    cancel: &AtomicBool,
+    state: Option<&Path>,
+    mut on_batch: impl FnMut(&mut Listing) -> io::Result<()>,
+) -> io::Result<Listing> {
     let dir = volume.directory(&job.path, job.expected.map(|(_, id)| id))?;
     let mut listing = Listing::default();
-    for entry in dir.entries {
+    for (i, entry) in dir.entries.enumerate() {
         check(cancel)?;
         let found = entry.and_then(|entry| {
             let name = entry.file_name();
             let path = job.path.join(&name);
-            if private_name(&name)
-                || Some(path.as_path()) == state
-                || path.ends_with(".local/share/Trash")
-            {
+            if private_name(&name) || Some(path.as_path()) == state || is_trash(&path) {
                 return Ok(None);
             }
             volume.inspect(&dir.handle, entry, path)
@@ -224,6 +330,9 @@ fn list(
             Ok(Some(node)) => listing.nodes.push(node),
             Ok(None) => listing.skipped += 1,
             Err(_) => listing.errors += 1,
+        }
+        if (i + 1).is_multiple_of(BATCH_SIZE) {
+            on_batch(&mut listing)?;
         }
     }
     Ok(listing)
@@ -270,6 +379,17 @@ fn roll_up(entries: &mut [Node], parents: &[Option<usize>], cancel: &AtomicBool)
 /// A read failure at the root is fatal. Child failures are reflected in
 /// summary.errors and propagate to all ancestors as Node.incomplete.
 pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Index> {
+    index_with_progress(root, threads, cancel, &|_| {})
+}
+
+/// Reports completed metadata observations from the collector. The callback
+/// never runs concurrently, and receives no invented percentage or ETA.
+pub fn index_with_progress(
+    root: &Path,
+    threads: usize,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(&Summary),
+) -> io::Result<Index> {
     check(cancel)?;
     let workers = match threads {
         0 => thread::available_parallelism()
@@ -286,7 +406,7 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
     let root = std::path::absolute(root)?;
     let state = std::env::var_os("SMD_HOME").and_then(|p| std::path::absolute(p).ok());
     if root.iter().any(private_name)
-        || root.ends_with(".local/share/Trash")
+        || root.ancestors().any(is_trash)
         || state.as_ref().is_some_and(|s| root.starts_with(s))
     {
         return Err(io::Error::new(
@@ -297,6 +417,9 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
     let volume = native::open_root(&root)?;
     let space = volume.space()?;
     let mut counter = Counter::default();
+    progress(&counter.summary);
+    check(cancel)?;
+    let mut reported = std::time::Instant::now();
     let mut entries: Vec<Node> = Vec::new();
     let mut parents = Vec::new();
     let mut queue = vec![Job {
@@ -306,7 +429,9 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
     let (submit, requests) = mpsc::channel::<Job>();
     let requests = Mutex::new(requests);
     thread::scope(|scope| -> io::Result<()> {
-        let (done, receive) = mpsc::channel();
+        // A single folder with many files must produce visible progress
+        // before it finishes. Keep the queue bounded even for a slow UI.
+        let (done, receive) = mpsc::sync_channel(workers * 2);
         // Drop the submitter on all returns, including cancellation, so blocked
         // workers leave recv() before the scope joins them.
         let submit = submit;
@@ -317,8 +442,11 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
                 loop {
                     let job = requests.lock().expect("scan request queue poisoned").recv();
                     let Ok(job) = job else { break };
-                    let result = list(volume, &job, cancel, state);
-                    if done.send((job.expected, result)).is_err() {
+                    let result = read_batches(volume, &job, cancel, state, |chunk| {
+                        done.send((job.expected, Ok(std::mem::take(chunk)), false))
+                            .map_err(|_| io::Error::other("scan collector stopped"))
+                    });
+                    if done.send((job.expected, result, true)).is_err() {
                         break;
                     }
                 }
@@ -337,8 +465,10 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
                     .map_err(|_| io::Error::other("scan worker stopped"))?;
                 active += 1;
             }
-            let (expected, result) = receive.recv().map_err(io::Error::other)?;
-            active -= 1;
+            let (expected, result, complete) = receive.recv().map_err(io::Error::other)?;
+            if complete {
+                active -= 1;
+            }
             check(cancel)?;
             let parent = expected.map(|(i, _)| i);
             let listing = match result {
@@ -352,7 +482,7 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
             counter.summary.skipped += listing.skipped;
             counter.summary.errors += listing.errors;
             if let Some(i) = parent {
-                entries[i].incomplete = listing.errors != 0 || listing.skipped != 0;
+                entries[i].incomplete |= listing.errors != 0 || listing.skipped != 0;
             }
             for node in listing.nodes {
                 check(cancel)?;
@@ -368,11 +498,17 @@ pub fn index(root: &Path, threads: usize, cancel: &AtomicBool) -> io::Result<Ind
                 parents.push(parent);
                 entries.push(node);
             }
+            if reported.elapsed() >= std::time::Duration::from_millis(150) {
+                progress(&counter.summary);
+                reported = std::time::Instant::now();
+            }
         }
         Ok(())
     })?;
     roll_up(&mut entries, &parents, cancel)?;
     entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    check(cancel)?;
+    progress(&counter.summary);
     check(cancel)?;
     Ok(Index {
         root,

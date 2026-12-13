@@ -9,6 +9,10 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
+#[path = "linux_restore.rs"]
+mod restore_api;
+pub(crate) use restore_api::{RestoreProof, open_trash, restore};
+
 fn denied() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -16,10 +20,10 @@ fn denied() -> io::Error {
     )
 }
 
-fn private_dir(parent: &File, name: &OsStr, uid: u32) -> io::Result<File> {
+fn private_dir(parent: &File, name: &OsStr, uid: u32, create: bool) -> io::Result<File> {
     let component = CString::new(name.as_bytes())?;
     // SAFETY: parent is live, and component is one NUL-terminated basename.
-    if unsafe { libc::mkdirat(parent.as_raw_fd(), component.as_ptr(), 0o700) } != 0 {
+    if create && unsafe { libc::mkdirat(parent.as_raw_fd(), component.as_ptr(), 0o700) } != 0 {
         let err = io::Error::last_os_error();
         if err.kind() != io::ErrorKind::AlreadyExists {
             return Err(err);
@@ -45,21 +49,39 @@ fn home_data() -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Bin {
+    Home,
+    Shared,
+    Private,
+}
+
 struct Trash {
+    bin: Bin,
     files: File,
     info: File,
     original: PathBuf,
 }
 
-fn trash(dir: &File, uid: u32, original: PathBuf) -> io::Result<Trash> {
+fn trash(dir: &File, uid: u32, original: PathBuf, bin: Bin, create: bool) -> io::Result<Trash> {
     Ok(Trash {
-        files: private_dir(dir, OsStr::new("files"), uid)?,
-        info: private_dir(dir, OsStr::new("info"), uid)?,
+        bin,
+        files: private_dir(dir, OsStr::new("files"), uid, create)?,
+        info: private_dir(dir, OsStr::new("info"), uid, create)?,
         original,
     })
 }
 
-fn destination(data: &Path, path: &Path, device: u64, uid: u32) -> io::Result<Trash> {
+// Presence of a prior bin means restore lookup. It must neither create
+// directories nor fall through to a different bin with the same basename.
+fn destination(
+    data: &Path,
+    path: &Path,
+    device: u64,
+    uid: u32,
+    prior: Option<Bin>,
+) -> io::Result<Trash> {
+    let create = prior.is_none();
     let home_trash = data.join("Trash");
     if path.starts_with(&home_trash) || home_trash.starts_with(path) {
         return Err(denied());
@@ -69,7 +91,9 @@ fn destination(data: &Path, path: &Path, device: u64, uid: u32) -> io::Result<Tr
     let mut missing = Vec::new();
     let volume = loop {
         match open_root(base) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // With a separate volume, recycling may never have needed to
+            // create the home data directory. Preserve that on restore.
+            Err(e) if prior != Some(Bin::Home) && e.kind() == io::ErrorKind::NotFound => {
                 missing.push(base.file_name().ok_or_else(denied)?);
                 base = base.parent().ok_or_else(denied)?;
             }
@@ -77,19 +101,27 @@ fn destination(data: &Path, path: &Path, device: u64, uid: u32) -> io::Result<Tr
         }
     };
     if volume.device == device {
-        let mut dir = volume.handle;
-        for name in missing.into_iter().rev() {
-            dir = private_dir(&dir, name, uid)?;
-        }
-        let meta = dir.metadata()?;
-        if meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        if prior.is_some_and(|bin| bin != Bin::Home) {
             return Err(denied());
         }
+        let mut dir = volume.handle;
+        let base_meta = dir.metadata()?;
+        if base_meta.uid() != uid || base_meta.mode() & 0o022 != 0 {
+            return Err(denied());
+        }
+        for name in missing.into_iter().rev() {
+            dir = private_dir(&dir, name, uid, create)?;
+        }
         return trash(
-            &private_dir(&dir, OsStr::new("Trash"), uid)?,
+            &private_dir(&dir, OsStr::new("Trash"), uid, create)?,
             uid,
             path.to_owned(),
+            Bin::Home,
+            create,
         );
+    }
+    if prior == Some(Bin::Home) {
+        return Err(denied());
     }
     // The home directory is on another device. Never copy across volumes.
     let top = volumes()
@@ -102,6 +134,9 @@ fn destination(data: &Path, path: &Path, device: u64, uid: u32) -> io::Result<Tr
         return Err(denied());
     }
     let relative = path.strip_prefix(&top).map_err(|_| denied())?.to_owned();
+    if relative.iter().any(crate::private_name) {
+        return Err(denied());
+    }
     let shared = || {
         let common = open(volume.handle.as_raw_fd(), OsStr::new(".Trash"), false)?;
         let meta = common.metadata()?;
@@ -109,17 +144,31 @@ fn destination(data: &Path, path: &Path, device: u64, uid: u32) -> io::Result<Tr
             return Err(denied());
         }
         trash(
-            &private_dir(&common, OsStr::new(&uid.to_string()), uid)?,
+            &private_dir(&common, OsStr::new(&uid.to_string()), uid, create)?,
             uid,
             relative.clone(),
+            Bin::Shared,
+            create,
         )
     };
-    match shared() {
+    match if prior == Some(Bin::Private) {
+        Err(denied())
+    } else {
+        shared()
+    } {
         Ok(location) => Ok(location),
+        Err(e) if prior == Some(Bin::Shared) => Err(e),
         Err(_) => trash(
-            &private_dir(&volume.handle, OsStr::new(&format!(".Trash-{uid}")), uid)?,
+            &private_dir(
+                &volume.handle,
+                OsStr::new(&format!(".Trash-{uid}")),
+                uid,
+                create,
+            )?,
             uid,
             relative,
+            Bin::Private,
+            create,
         ),
     }
 }
@@ -199,10 +248,11 @@ fn verify(source: &File, node: &Node, device: u64, uid: u32) -> io::Result<()> {
 fn move_to_trash(
     parent: &File,
     node: &Node,
-    device: u64,
+    volume: &Volume,
     uid: u32,
     location: &Trash,
-) -> io::Result<()> {
+) -> io::Result<Option<crate::RecycleReceipt>> {
+    let device = volume.device;
     let name = node.path.file_name().ok_or_else(denied)?;
     let original = CString::new(name.as_bytes())?;
     let date = deletion_date()?;
@@ -270,17 +320,32 @@ fn move_to_trash(
         verify(&moved, node, device, uid)?;
         sync_dir(&location.files)?;
         sync_dir(parent)?;
-        return Ok(());
+        // The move has succeeded. An inability to record an unambiguous
+        // restore proof must not be reported as a failed recycle or retried.
+        return Ok(restore_api::capture(
+            volume,
+            parent,
+            node,
+            location,
+            &target,
+            &record_file,
+            &moved,
+        )
+        .ok());
     }
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-pub(crate) fn recycle(volume: &Volume, directory: &Directory, node: &Node) -> io::Result<()> {
+pub(crate) fn recycle(
+    volume: &Volume,
+    directory: &Directory,
+    node: &Node,
+) -> io::Result<Option<crate::RecycleReceipt>> {
     // SAFETY: geteuid takes no arguments.
     let uid = unsafe { libc::geteuid() };
     let parent = &directory.handle;
     let meta = parent.metadata()?;
-    if meta.uid() != uid || meta.mode() & 0o002 != 0 {
+    if meta.uid() != uid || meta.mode() & 0o022 != 0 {
         return Err(denied());
     }
     let source = open(
@@ -289,8 +354,8 @@ pub(crate) fn recycle(volume: &Volume, directory: &Directory, node: &Node) -> io
         false,
     )?;
     verify(&source, node, volume.device, uid)?;
-    let location = destination(&home_data()?, &node.path, volume.device, uid)?;
-    move_to_trash(parent, node, volume.device, uid, &location)
+    let location = destination(&home_data()?, &node.path, volume.device, uid, None)?;
+    move_to_trash(parent, node, volume, uid, &location)
 }
 
 #[cfg(test)]
@@ -302,6 +367,60 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
+    fn overlapping_bin_and_recycle_target_cannot_create_any_paths() {
+        let f = Fixture::new();
+        let source = f.0.join("work");
+        fs::create_dir(&source).unwrap();
+        let meta = source.metadata().unwrap();
+        let data = source.join("fresh/share");
+        let bin = data.join("Trash");
+        let check = |target: &Path| {
+            assert!(destination(&data, target, meta.dev(), meta.uid(), None).is_err());
+            assert!(!source.join("fresh").exists());
+        };
+        check(&source);
+        check(&data);
+        check(&bin);
+        check(&bin.join("files/payload"));
+        check(&bin.join("info/payload.trashinfo"));
+        // An alias of the candidate may not be used as a bin either.
+        let redirect = f.0.join("redirect");
+        symlink(&source, &redirect).unwrap();
+        assert!(
+            destination(
+                &redirect.join("fresh/share"),
+                &source,
+                meta.dev(),
+                meta.uid(),
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(source).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn destinations_with_untrusted_ancestors_do_not_create_a_bin() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let untrusted = f.0.join("shared");
+        fs::create_dir(&untrusted).unwrap();
+        fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o770)).unwrap();
+        let meta = untrusted.metadata().unwrap();
+        assert!(
+            destination(
+                &untrusted.join("cache"),
+                &f.0.join("elsewhere"),
+                meta.dev(),
+                meta.uid(),
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(untrusted).unwrap().count(), 0);
+    }
+
+    #[test]
     fn private_trash_refuses_symlinks_and_other_users() {
         let f = Fixture::new();
         let source = f.0.join("source");
@@ -311,8 +430,8 @@ mod tests {
         fs::create_dir(&real).unwrap();
         symlink(&real, &data).unwrap();
         let meta = source.metadata().unwrap();
-        assert!(destination(&data, &source, meta.dev(), meta.uid()).is_err());
-        assert!(destination(&real, &source, meta.dev(), meta.uid().wrapping_add(1)).is_err());
+        assert!(destination(&data, &source, meta.dev(), meta.uid(), None).is_err());
+        assert!(destination(&real, &source, meta.dev(), meta.uid().wrapping_add(1), None).is_err());
         assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
     }
 
@@ -327,14 +446,14 @@ mod tests {
         let tree = crate::index(&source, 1, &AtomicBool::new(false)).unwrap();
         let meta = source.metadata().unwrap();
         let data = f.0.join("isolated");
-        let location = destination(&data, &file, meta.dev(), meta.uid()).unwrap();
+        let location = destination(&data, &file, meta.dev(), meta.uid(), None).unwrap();
         fs::write(data.join("Trash/files/a b"), b"retained").unwrap();
         fs::write(data.join("Trash/info/a b.1.trashinfo"), b"retained").unwrap();
         let parent = open_root(&source).unwrap();
         move_to_trash(
             &parent.handle,
             &tree.entries[0],
-            meta.dev(),
+            &parent,
             meta.uid(),
             &location,
         )

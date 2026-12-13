@@ -327,10 +327,101 @@ pub(crate) fn recycle(volume: &Volume, _parent: &Directory, node: &Node) -> io::
         })
 }
 
+// The Shell returns a virtual item. Its public interface does not provide
+// an atomic conditional rename by identity with a no-replace guarantee.
+// Never infer a payload location or write into the private Recycle Bin layout.
+pub(crate) fn restore(
+    _: &Path,
+    _: &crate::RecycleReceipt,
+    _: bool,
+    _: &std::sync::atomic::AtomicBool,
+) -> io::Result<crate::RestoreStatus> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Open the Windows Recycle Bin and choose Restore for the original path. / 请在 Windows 回收站中核对原路径后选择“还原”。",
+    ))
+}
+
+pub(crate) fn open_trash() -> io::Result<()> {
+    launch(View::Trash)
+}
+pub(crate) fn open_apps() -> io::Result<()> {
+    launch(View::Apps)
+}
+
+enum View {
+    Trash,
+    Apps,
+}
+
+fn launch(view: View) -> io::Result<()> {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_RecycleBinFolder, SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC,
+        SHELLEXECUTEINFOW, SHGetKnownFolderIDList, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    std::thread::Builder::new()
+        .spawn(move || -> ComResult<()> {
+            // SAFETY: use a fresh STA, a PIDL provided by the Shell and the fixed
+            // open verb. Hold that allocation until ShellExecuteExW has returned.
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+                let _apartment = Apartment;
+                if GetShellWindow().0.is_null() {
+                    return veto();
+                }
+                let mut open = SHELLEXECUTEINFOW {
+                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                    fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+                    lpVerb: windows_core::w!("open"),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                if matches!(view, View::Apps) {
+                    open.lpFile = windows_core::w!("ms-settings:appsfeatures");
+                    return ShellExecuteExW(&mut open);
+                }
+                let pidl = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None)?;
+                if pidl.is_null() {
+                    return veto();
+                }
+                open.fMask |= SEE_MASK_IDLIST;
+                open.lpIDList = pidl.cast();
+                let result = ShellExecuteExW(&mut open);
+                CoTaskMemFree(Some(pidl.cast()));
+                result
+            }
+        })?
+        .join()
+        .map_err(|_| io::Error::other("Shell thread stopped"))?
+        .map_err(|_| {
+            io::Error::other(
+                "Could not open the Windows system view. / 无法打开 Windows 系统窗口。",
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const RECYCLE: u32 = TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32;
+    #[test]
+    fn fabricated_receipt_cannot_trigger_shell_operations() {
+        let fake: crate::RecycleReceipt =
+            serde_json::from_value(serde_json::json!({"original":"fake-path"})).unwrap();
+        for action in [crate::validate_restore, crate::restore] {
+            assert_eq!(
+                action(Path::new("."), &fake).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        assert!(
+            serde_json::from_value::<crate::RecycleReceipt>(
+                serde_json::json!({"original":"fake","target":"foreign"})
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn veto_before_irreversible_or_unexpected_operations() {
         for (flags, expected) in [(0, true), (RECYCLE, false)] {

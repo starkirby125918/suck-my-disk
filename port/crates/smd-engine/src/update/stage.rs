@@ -135,6 +135,31 @@ pub fn stage(
     destination: &Path,
 ) -> Result<StagedUpdate, String> {
     let (update, files) = verify(bundle, trusted_key_hex, gui)?;
+    publish_verified(bundle, destination, update, files)
+}
+
+/// The native dialog reviews the previous check. Verify the bundle again
+/// and stage those exact bytes only if the displayed release is unchanged.
+pub fn stage_checked(
+    bundle: &Path,
+    trusted_key_hex: Option<&str>,
+    gui: bool,
+    destination: &Path,
+    expected: &CheckedUpdate,
+) -> Result<StagedUpdate, String> {
+    let (update, files) = verify(bundle, trusted_key_hex, gui)?;
+    if &update != expected {
+        return Err("Update changed. Verify again / 更新包已变化，请重新验证".into());
+    }
+    publish_verified(bundle, destination, update, files)
+}
+
+fn publish_verified(
+    bundle: &Path,
+    destination: &Path,
+    update: CheckedUpdate,
+    files: Files,
+) -> Result<StagedUpdate, String> {
     let directory = std::path::absolute(destination).map_err(io_error)?;
     let parent = directory.parent().ok_or("Missing staging parent")?;
     let name = directory

@@ -39,6 +39,9 @@ function amount(n, css = "") {
 }
 
 const symbols = {
+  home: "M3 10l9-8 9 8v11h-6v-7H9v7H3z",
+  plus: "M12 4v16M4 12h16",
+  rewind: "M4 4v6h6M5 10a8 8 0 1 1 1 8M12 8v5l3 1",
   overview: "M3 17a10 10 0 1 1 18 0M12 14l5-6M6 12h1m10 1h1M4 19h16",
   project: "m3 18 12-12m-4-3 10 10-3 3-10-10 3-3Zm-5 12 3 3-6 4-1-2Z",
   media: "M3 4h18v16H3zM7 4v16m10 0V4M3 9h4m10 0h4M3 15h4m10 0h4M7 12h10",
@@ -101,22 +104,23 @@ function renderFrame() {
   if (data) {
     const types = data.external ? ["project", "media"] : Disk.kinds;
     nav.push(div("section", L("分类", "Categories")), ...types.map(navButton));
-    nav.push(div("section", L("透视", "Explore")), ...["map", "history", "journal"].map(navButton));
+    nav.push(div("section", L("透视", "Explore")), ...["map", "history"].map(navButton));
   }
-  nav.push(navButton("disks"));
+  nav.push(navButton("journal"), navButton("disks"));
   byId("nav").replaceChildren(...nav);
   byId("preferences").replaceChildren(navButton("settings"));
 
   const toolbar = byId("toolbar");
-  toolbar.replaceChildren(div("grow", elt("h1", "", title(ui.page)), data ? pathText(data.root) : null));
+  const root = ui.page === "journal" ? ui.log?.root : data?.root;
+  toolbar.replaceChildren(div("grow", elt("h1", "", title(ui.page)), root ? pathText(root) : null));
   if (demo) {
     toolbar.append(btn(L("退出演示", "Exit demo"), () => setDemo(false), "demo"));
-  } else {
-    const choose = L("选择文件夹", "Choose folder");
-    const b = btn(icon("folder"), () => scan("choose_folder"), "choose", choose);
+  } else if (data || ui.retry || ui.page !== "overview") {
+    const choose = L("新扫描", "New scan");
+    const b = btn(icon("plus"), newScan, "choose", choose);
     b.append(text(choose));
     toolbar.append(b);
-    if (data || ui.retry) toolbar.append(btn(icon("refresh"), () => scan("scan"), "plain", L("重新扫描", "Rescan") + " (F5)"));
+    if (ui.page !== "journal" && (data || ui.retry)) toolbar.append(btn(icon("refresh"), () => scan("scan"), "plain", L("重新扫描", "Rescan") + " (F5)"));
   }
   toolbar.append(btn(L("English", "中文"), toggleLanguage, "plain"));
   toolbar.append(btn(icon(dark() ? "sun" : "moon"), toggleTheme, "plain", L("切换明暗主题", "Switch theme")));
@@ -130,12 +134,39 @@ function message(symbol, heading, description, ...actions) {
 function welcome() {
   if (ui.retry) return message("refresh", L("扫描未完成", "Scan unavailable"),
     L("请检查文件夹的访问权限，重试或选择其他文件夹。", "Check folder access or choose a different folder."),
-    btn(L("重新扫描", "Rescan"), () => scan("scan"), "primary"));
-  return message("folder", L("看看文件夹占了多少空间", "Where does your space go?"),
-    L("选择本地文件夹，查看磁盘用量和可清理项目。只有核对并确认后才会动文件。",
-      "Pick a local folder to explore its size and cleanup options. Files only change after you review and confirm."),
-    btn(L("选择文件夹", "Choose folder"), () => scan("choose_folder"), "primary"),
-    btn(L("使用离线演示数据", "Try an offline demo"), () => setDemo(true), "link"));
+    btn(L("重新扫描", "Rescan"), () => scan("scan"), "primary"),
+    btn(L("选择文件夹", "Choose folder"), () => scan("choose_folder")));
+  function location(symbol, label, description, open) {
+    const button = btn(icon(symbol), open, "location", label);
+    button.append(div("grow", elt("strong", "", label), hint(description)), icon("next"));
+    return button;
+  }
+  const view = div("start-page",
+    div("start-hero", div("grow",
+      elt("h2", "", L("从哪里开始扫描？", "Where would you like to scan?")),
+      hint(L("扫描报告只保存在本机。清理前可逐项核对，再决定是否执行。",
+        "Reports stay on this computer. You can review each item before confirming any changes."))),
+      div("start-mark", icon("map"))),
+    div("locations",
+      location("home", L("扫描主目录", "Scan home folder"), L("查看个人文件、开发项目和缓存", "Personal files, projects and caches"), () => scan("scan_home")),
+      location("folder", L("选择文件夹", "Choose folder"), L("只检查你选择的本地目录", "Scan a specific local folder"), () => scan("choose_folder"))));
+  if (ui.recent?.roots?.length) {
+    const epoch = ui.recent.epoch;
+    const recent = div("recent",
+      div("row spread", elt("h3", "", L("最近扫描", "Recently scanned")), btn(L("清空列表", "Clear list"), clearRecent, "link")));
+    for (const [index, path] of ui.recent.roots.entries()) {
+      const b = btn(icon("rewind"), () => scan("scan_recent", { epoch, index }), "recent-folder");
+      b.append(pathText(path), icon("next"));
+      recent.append(b);
+    }
+    view.append(recent);
+  } else if (ui.recent?.available === false) {
+    view.append(hint(L("最近扫描列表暂时不可用。", "Recent folders are unavailable.")));
+  }
+  view.append(div("row wrap start-actions",
+    btn(L("使用离线演示数据", "Try an offline demo"), () => setDemo(true), "link"),
+    btn(L("查看文件夹的清理日志", "Open a folder’s journal"), () => openJournal("choose"), "link")));
+  return view;
 }
 
 function usageBar(segments, total) {
@@ -185,8 +216,7 @@ function overview() {
   }
   view.append(totals);
   if (!+summary.files && !+summary.directories && !partial) view.append(hint(L("空文件夹", "Empty folder")));
-  view.append(div("review row spread", div("grow", elt("h2", "", selectedLabel()),
-    hint(L("预演时核对每一项的操作和预计释放量。", "Review each action and its estimate before making changes."))),
+  view.append(div("review row spread", div("grow", elt("h2", "", selectedLabel()), selectionHint()),
     ui.picked.size ? previewButton() : btn(L("查看空间地图", "Explore disk map"), () => navigate("map"), "primary")));
   const cards = div("cards");
   for (const [key, things] of groups) {
@@ -240,6 +270,15 @@ function itemView(item, review = false) {
     box.type = "checkbox";
     box.checked = ui.picked.has(item.id);
     box.setAttribute("aria-label", item.label);
+    if (canRequestExit(item)) {
+      const control = div("close-program",
+        hint(L("仅可请求此目录内可核实的独立程序退出。请先保存工作。退出后不会自动清理。",
+          "Only verified executables in this folder can be asked to exit. Save your work first. No cleanup runs automatically.")),
+        btn(L("请求退出占用程序", "Request program exit"), () => requestExit(item), "link"));
+      info.append(control);
+      box.showExit = () => { control.hidden = !box.checked || ui.stale; };
+      box.showExit();
+    }
     box.onchange = () => {
       Disk.select(ui.data.items, ui.picked, item, box.checked);
       ui.manual = true;
@@ -252,7 +291,10 @@ function itemView(item, review = false) {
 }
 
 function refreshChecks() {
-  for (const box of document.querySelectorAll("[data-candidate]")) box.checked = ui.picked.has(box.dataset.candidate);
+  for (const box of document.querySelectorAll("[data-candidate]")) {
+    box.checked = ui.picked.has(box.dataset.candidate);
+    box.showExit?.();
+  }
   renderSelection();
 }
 
@@ -296,8 +338,13 @@ function category() {
   }
   search.oninput = find;
   find();
-  return div("stack", div("row spread wrap", div("", hint(L("分类占用", "Category size")),
-    amount(Disk.sum(all, "bytes"), "large")), search), list);
+  const content = div("stack", div("row spread wrap", div("", hint(L("分类占用", "Category size")),
+    amount(Disk.sum(all, "bytes"), "large")), search));
+  if (key === "app" && ui.windows && !ui.demo) content.append(div("row spread wrap",
+    hint(L("请在 Windows 中管理安装过的应用。", "Manage installed software in Windows Settings.")),
+    btn(L("打开已安装的应用", "Open Installed apps"), () => openSystem("apps"))));
+  content.append(list);
+  return content;
 }
 
 function more(container, rows, step, build, offset = 0) {
@@ -315,6 +362,16 @@ function selectedLabel() {
   return L("已选 " + ui.picked.size + " 项", ui.picked.size + " selected");
 }
 
+function selectionHint() {
+  const rows = [...ui.picked].map(id => ui.data.items.get(id));
+  if (!rows.length) return hint(L("预演时核对每一项的操作和预计释放量。", "Review each action and its estimate before making changes."));
+  const total = size(Disk.sum(rows, "bytes"));
+  const label = rows.every(row => Disk.trashOnly(row.action))
+    ? L("立即释放 0 B", "Immediate savings 0 B")
+    : L("立即释放量见预演", "See review for immediate savings");
+  return hint(L("条目合计 ", "Item sizes ") + total + " · " + label);
+}
+
 function previewButton() {
   const b = btn(L("预演清理", "Review cleanup"), preview, "primary");
   b.dataset.preview = "1";
@@ -328,7 +385,7 @@ function renderSelection() {
   if (bar.hidden) return;
   const review = previewButton();
   review.disabled = !ui.picked.size || ui.stale;
-  bar.replaceChildren(elt("strong", "grow", selectedLabel()),
+  bar.replaceChildren(div("grow", elt("strong", "", selectedLabel()), ui.picked.size ? selectionHint() : null),
     btn(L("恢复预选", "Reset"), () => {
       ui.picked = Disk.initialSelection(ui.data.items);
       ui.manual = false;
@@ -347,6 +404,12 @@ function diskMap() {
     if (i < ui.stack.length - 1) crumbs.append(icon("next"));
   }
   const view = div("stack", crumbs);
+  const current = ui.data.paths.get(page.path);
+  if (current) {
+    const target = div("detail", elt("strong", "", L("此文件夹对应的清理项", "Cleanup items for this folder")));
+    for (const item of current) target.append(itemView(item));
+    view.append(target);
+  }
   if (!rows.length) {
     view.append(hint(L("没有可显示的子项。", "No entries to display.")));
     return view;
@@ -438,25 +501,47 @@ function timeline() {
   return view;
 }
 
-function outcome(row) {
+function outcome(row, canRestore = false) {
   const status = ({
     done: L("完成", "Done"), stopped: L("已停止", "Stopped"), skipped: L("跳过", "Skipped"), failed: L("失败", "Failed"),
+    interrupted: L("中断，需核对", "Interrupted · Check files"), restored: L("已还原", "Restored"),
+    review: L("已移动，请人工核对，不要重试", "Moved · Check manually, do not retry"),
   })[row.status] ?? row.status;
+  const action = ({
+    trash: L("移入回收站", "Move to Trash"), restore: L("还原", "Restore"), command: L("工具清理", "Tool cleanup"),
+    erase: L("清除记录", "Erase records"), compound: L("组合操作", "Multiple actions"),
+  })[row.action] ?? row.action;
   const change = BigInt(row.freeAfter) - BigInt(row.freeBefore);
   const entry = div("outcome", div("row wrap", elt("strong", "grow", row.label),
-    text(status, row.status === "done" ? "safe" : "warn")), hint(stamp(row.ts) + " · " + row.action));
+    text(status, ["done", "restored"].includes(row.status) ? "safe" : "warn")), hint(stamp(row.ts) + " · " + action));
   if (row.path) entry.append(pathText(row.path));
   if (row.message) entry.append(div("", row.message));
   if (row.restore) entry.append(hint(L("恢复方式 · ", "Recovery · ") + row.restore));
   entry.append(hint(L("卷可用空间变化 ", "Volume free space change ") + (change > 0n ? "+" : "") + size(change)));
+  if (canRestore) {
+    for (const recovery of row.recoveries ?? []) {
+      const restore = recovery.restored ? text(L("已还原", "Restored"), "safe") :
+        btn(L("还原到原位置", "Restore to original location"), () => restoreEntry(recovery), "link");
+      entry.append(div("recover row wrap", div("grow", pathText(recovery.path)), restore));
+    }
+  }
   return entry;
 }
 
 function journal() {
-  if (!ui.rows.length) return message("journal", L("暂无清理记录", "No activity yet"),
-    L("执行过的操作和恢复提示会显示在这里。", "Actions and recovery instructions will appear here."));
   const view = div("entries");
-  more(view, ui.rows, 50, outcome);
+  if (!ui.demo) {
+    const toolbar = div("row wrap",
+      btn(L("切换日志目录", "Choose journal folder"), () => openJournal("choose")),
+      btn(L("刷新日志", "Refresh journal"), () => openJournal("reload")));
+    toolbar.append(btn(L("打开回收站", ui.log.windows ? "Open Recycle Bin" : "Open Trash"), () => openSystem("trash"), "primary"));
+    view.append(toolbar, hint(ui.log.windows ?
+      L("没有还原凭据时，可在系统回收站核对原始路径并选择“还原”。", "For items without a receipt, check the original path and select Restore in Windows Recycle Bin.") :
+      L("只有带还原凭据的项目可以在这里还原。还原不会覆盖同名文件。", "Restore is available for items with receipts. Existing files will not be overwritten.")));
+  }
+  if (!ui.rows.length) view.append(message("journal", L("暂无清理记录", "No activity yet"),
+    L("执行过的操作和恢复提示会显示在这里。", "Actions and recovery instructions will appear here.")));
+  more(view, ui.rows, 50, row => outcome(row, true));
   return view;
 }
 
@@ -508,12 +593,15 @@ function settings() {
     hint(L("概览空闲时，文件夹有变化自动重扫，每分钟复扫。手动选择、预演和整卷模式暂停自动重扫。更改语言或天数会刷新报告。",
       "Idle Overview refreshes on changes and every minute. Manual picks, previews and whole-volume scans pause auto-refresh. Language or idle-day changes refresh the report.")));
   if (ui.auto && ui.data && !ui.data.external) view.append(hint(watchLabel()));
+  view.append(div("row spread", div("grow", elt("strong", "", L("最近扫描", "Recent folders")),
+    hint(L("仅清除最近目录列表。日志与报告仍保留在本机。", "Clearing the list preserves local reports and journals."))),
+    btn(L("清空列表", "Clear list"), clearRecent)));
   if (ui.version) {
     view.append(div("row spread", elt("h2", "", L("离线更新检查", "Offline update check")),
       text("SuckMyDisk · " + ui.version.version, "muted")));
     if (ui.version.trusted) {
-      view.append(hint(L("选择包含发布清单、签名、校验和及安装包的本地目录。只进行验签，不下载或安装。",
-        "Choose a local folder with the release manifest, signature, checksums and archive. Verification only. No download or installation.")),
+      view.append(hint(L("选择包含清单、签名、校验和及安装包的本地目录。验签通过后可暂存到新目录，不会自动安装。",
+        "Choose a local folder with the manifest, signature, checksums and archive. Verified releases can be staged in a new folder without installation.")),
         btn(L("选择发布目录并验签", "Choose release folder and verify"), verifyUpdate));
     } else {
       view.append(hint(L("当前版本未内置受信发布公钥，无法验证离线更新。",

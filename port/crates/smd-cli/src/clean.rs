@@ -347,6 +347,26 @@ fn show_preview(out: &mut impl Write, preview: &smd_engine::Preview, zh: bool) -
         t(zh, "项，预计立即释放", "items. Estimated immediate release"),
         preview.freed
     )?;
+    if preview.recycled_bytes > 0 {
+        writeln!(
+            out,
+            "{}  {} B",
+            t(
+                zh,
+                "将移入回收站的占用（硬链接去重）",
+                "Moving to Trash (hard links counted once)"
+            ),
+            preview.recycled_bytes
+        )?;
+        if preview.linked_bytes > 0 {
+            writeln!(
+                out,
+                "{}  {} B",
+                t(zh, "其中其他位置仍有硬链接", "Still linked elsewhere"),
+                preview.linked_bytes
+            )?;
+        }
+    }
     for item in &preview.items {
         writeln!(out, "  {}  {} B", printable(&item.label), item.bytes)?;
         if let Some(path) = &item.path
@@ -717,6 +737,8 @@ mod tests {
             ],
             warnings: vec!["Warning\r\u{202e}".into()],
             freed: 0,
+            recycled_bytes: 0,
+            linked_bytes: 0,
         };
         for zh in [false, true] {
             let mut out = Vec::new();
