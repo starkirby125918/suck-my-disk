@@ -1,0 +1,227 @@
+"""Exercise already inspected installers in a disposable Wine container only.
+
+Prepare Wine 8+ with wine32, wine64, Xvfb and Python on Debian amd64. Disconnect
+the Docker bridge before testing. Do not mount host files. Copy the two setups
+from windows.py --check and this script into /tmp using docker cp, then run
+the following as a non-root user on an isolated Xvfb display.
+
+    python3 -B /tmp/windows_wine_test.py /tmp/current [--previous /tmp/older]
+
+The optional previous pair must use the same installer inventory format and
+an older version. WebView2 presence is simulated in the disposable registry.
+The application payloads themselves are never launched.
+"""
+
+import argparse
+import configparser
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def require(condition, label):
+    if not condition:
+        raise RuntimeError(label)
+
+
+def isolated():
+    require(sys.platform == "linux" and os.geteuid() > 0 and Path("/.dockerenv").is_file(),
+            "A disposable non-root Docker account is required")
+    require({p.name for p in Path("/sys/class/net").iterdir()} == {"lo"},
+            "Disconnect the test container from all networks")
+    require(re.fullmatch(r":[0-9]+", os.environ.get("DISPLAY", "")), "Use a local Xvfb display")
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        dest = line.split()[4]
+        if dest in ("/", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf"):
+            continue
+        require(dest.split("/")[1] in ("dev", "proc", "sys"), "Unexpected mount " + dest)
+
+
+def installers(directory):
+    folder = directory.resolve(strict=True)
+    require(folder.is_relative_to("/tmp"), "Copy inspected packages under /tmp first")
+    found = {}
+    for component in ("cli", "gui"):
+        matches = list(folder.glob(f"smd-{component}-*-windows-x64-setup.exe"))
+        require(len(matches) == 1, f"Expected one {component} installer")
+        image = matches[0]
+        require(image.is_file() and not image.is_symlink(), "Use plain installer files")
+        version = image.name[len(f"smd-{component}-"):-len("-windows-x64-setup.exe")]
+        require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?", version),
+                "Unexpected installer version")
+        print(f"{image.name} SHA256 {sha(image)}", flush=True)
+        found[component] = (image, version)
+    require(found["cli"][1] == found["gui"][1], "Version mismatch")
+    return found
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def until(condition, message):
+    for _ in range(100):
+        if condition():
+            return
+        time.sleep(.1)
+    raise RuntimeError(message)
+
+
+def run(prefix, current, previous):
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEARCH="win64", WINEDEBUG="-all",
+               WINEDLLOVERRIDES="mscoree,mshtml=")
+
+    def command(*args, expected=0):
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                  stderr=log, timeout=75, cwd=prefix.parent)
+            require(proc.returncode == expected % 256,
+                    f"{args[0]} {args[1]} returned {proc.returncode}, expected {expected % 256}")
+            log.seek(0)
+            return log.read()
+
+    def setup(packages, component, expected=0):
+        # /D must not redirect any write, even on the first installation.
+        command("wine", packages[component][0], "/S", r"/D=C:\unrelated", expected=expected)
+        require(not (prefix / "drive_c/unrelated").exists(), "Unexpected /D override")
+
+    def inventory(component, version):
+        directory = base / component.upper()
+        key = registration + component.upper()
+        marker = directory / ".smd-owner.ini"
+        data = configparser.ConfigParser(interpolation=None)
+        data.optionxform = str
+        data.read(marker, encoding="utf-8")
+        require(data["Package"]["Version"] == version, "Wrong version on disk")
+        metadata = command("wine", "reg", "query", key, "/reg:64")
+        require(sha(marker).encode() in metadata and version.encode() in metadata,
+                "Registry did not match the on-disk manifest")
+        for name, digest in data["SHA256"].items():
+            target = shortcut(component) if name == "Shortcut" else directory / name
+            require(sha(target) == digest, f"Unexpected contents of {target.name}")
+        require(len(data["SHA256"]) == 4, "Incomplete manifest")
+
+    def shortcut(component):
+        return menu / f"SuckMyDisk {component.upper()}.lnk"
+
+    def uninstall(component):
+        directory = base / component.upper()
+        command("wine", directory / "Uninstall.exe", "/S")
+        until(lambda: not (directory / ".smd-owner.ini").exists()
+              and not shortcut(component).exists(), "Uninstaller did not finish")
+        command("wine", "reg", "query", registration + component.upper(), "/reg:64", expected=1)
+
+    def expect_uninstall_refusal(binary):
+        # NSIS's test switch runs the check in-process and returns its error
+        # code synchronously. It cannot redirect this package's fixed target.
+        before = contents()
+        command("wine", binary, "/S", r"_?=C:\unrelated", expected=2)
+        require(before == contents(), "Uninstall touched files after a failed inventory check")
+
+    def contents():
+        roots = [base, state]
+        paths = [p for root in roots for p in root.rglob("*") if p.is_file()]
+        paths.extend(p for p in menu.glob("SuckMyDisk *.lnk") if p.is_file())
+        return {str(p): sha(p) for p in paths}
+
+    command("wineboot", "--init")
+    # wineboot may leave its default server retiring for a few seconds.
+    command("wineserver", "-w")
+    command("wineserver", "-p300")
+    import pwd
+    home = prefix / "drive_c/users" / pwd.getpwuid(os.geteuid()).pw_name / "AppData"
+    menu = home / "Roaming/Microsoft/Windows/Start Menu/Programs"
+    base = home / "Local/Programs/SuckMyDisk"
+    state = home / "Local/smd-port"
+    state.mkdir(mode=0o700)
+    sentinel = state / "smd.sqlite"
+    sentinel.write_bytes(b"synthetic user history")
+    registration = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\io.github.starkirby125918.smd."
+    first = previous or current
+
+    # Pre-existing names must not be adopted, even if the folder is empty.
+    cli = base / "CLI"
+    cli.mkdir(parents=True)
+    user_file = cli / "smd.exe"
+    user_file.write_bytes(b"unrelated binary")
+    before = contents()
+    setup(first, "cli", 2)
+    require(before == contents(), "Unrelated target was modified")
+    user_file.unlink()
+    cli.rmdir()
+    setup(first, "cli")
+    inventory("cli", first["cli"][1])
+    stale = prefix.parent / "old-version-uninstaller.exe"
+    stale.write_bytes((cli / "Uninstall.exe").read_bytes())
+    setup(first, "gui", 1603)
+    require(not (base / "GUI").exists(), "GUI installed with missing WebView2")
+    command("wine", "reg", "add",
+            r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "/v", "pv", "/t", "REG_SZ", "/d", "151.0.0.1", "/reg:32")
+    setup(first, "gui")
+    inventory("gui", first["gui"][1])
+    print("PASS clean install, /D, unrelated target, isolated WebView2 checks and coexistence", flush=True)
+
+    for path in (cli / "smd.exe", cli / "LICENSE.txt", cli / ".smd-owner.ini", shortcut("cli")):
+        old = path.read_bytes()
+        path.write_bytes(old + b"synthetic edit")
+        before = contents()
+        setup(current, "cli", 2)
+        require(before == contents(), f"Overwrote modified {path.name}")
+        expect_uninstall_refusal(cli / "Uninstall.exe")
+        path.write_bytes(old)
+    note = cli / "personal.txt"
+    note.write_bytes(b"untouched")
+    before = contents()
+    setup(current, "cli", 2)
+    require(before == contents(), "An extra file was moved or removed")
+    note.unlink()
+    print("PASS modified image, license, manifest, shortcut and extra-file protection", flush=True)
+
+    for component in ("cli", "gui"):
+        setup(current, component)
+        inventory(component, current[component][1])
+        setup(current, component)
+        inventory(component, current[component][1])
+        if previous:
+            before = contents()
+            setup(previous, component, 1638)
+            require(before == contents(), "Refused downgrade changed files")
+    print("PASS repair" + (", upgrade and downgrade refusal" if previous else ""), flush=True)
+    if previous:
+        expect_uninstall_refusal(stale)
+        print("PASS stale uninstaller refusal", flush=True)
+
+    note.write_bytes(b"untouched")
+    uninstall("cli")
+    require(note.read_bytes() == b"untouched" and not (cli / "smd.exe").exists(),
+            "CLI uninstall modified unrelated content or left the application behind")
+    inventory("gui", current["gui"][1])
+    uninstall("gui")
+    require(not (base / "GUI").exists(), "GUI directory left behind")
+    require(note.read_bytes() == b"untouched" and sentinel.read_bytes() == b"synthetic user history",
+            "User data changed")
+    print("PASS independent uninstall, shortcuts, registry removal and user data retention", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("current", type=Path)
+    parser.add_argument("--previous", type=Path)
+    arguments = parser.parse_args()
+    isolated()
+    pair = installers(arguments.current)
+    previous_pair = installers(arguments.previous) if arguments.previous else None
+    with tempfile.TemporaryDirectory(prefix="smd-wine-", dir="/tmp") as folder:
+        private = Path(folder) / "prefix"
+        try:
+            run(private, pair, previous_pair)
+        finally:
+            if private.is_dir():
+                subprocess.run(["wineserver", "-k"], timeout=20, check=False,
+                               env=dict(os.environ, WINEPREFIX=str(private)))
