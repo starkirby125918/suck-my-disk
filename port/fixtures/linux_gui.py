@@ -39,8 +39,8 @@ def stop(child):
             child.wait()
 
 
-def wait(child, check):
-    deadline = time.monotonic() + 20
+def wait(child, check, timeout=20):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if child.poll() is not None:
             raise RuntimeError(f"{child.args[0]} exited with {child.returncode}")
@@ -53,6 +53,19 @@ def wait(child, check):
 def screenshot(backend, pid, language):
     # The accessibility tree can be populated even when the surface is black.
     # Check the compositor's actual pixels and identify the application by PID.
+    # The AT-SPI notification can precede the first frame on a cold WebView.
+    deadline = time.monotonic() + 10
+    while True:
+        image, hits, text = capture_frame(backend, pid, language)
+        if len(hits) >= 2:
+            print(f"{image} OCR: {', '.join(hits)}", flush=True)
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{image} missing visible labels: {text[:400]}")
+        time.sleep(0.25)
+
+
+def capture_frame(backend, pid, language):
     image = Path(f"{backend}-{language}.png")
     if backend == "x11":
         window, = run("xdotool", "search", "--all", "--onlyvisible",
@@ -78,9 +91,7 @@ def screenshot(backend, pid, language):
         hits = [label for label in ("Software updates", "Update channel", "Stable", "Beta",
                                     "Check automatically", "Check for updates")
                 if label.lower().replace(" ", "") in compact]
-    if len(hits) < 2:
-        raise RuntimeError(f"{image} missing visible scan labels: {text[:400]}")
-    print(f"{image} OCR: {', '.join(hits)}", flush=True)
+    return image, hits, text
 
 
 def exercise(backend, app, desktop, root, mode):
@@ -123,7 +134,8 @@ def exercise(backend, app, desktop, root, mode):
 
     def press(label):
         for name, node in view(label):
-            if name == label and node.get_role() == Atspi.Role.PUSH_BUTTON:
+            # WebKit exposes buttons with aria-pressed as toggle buttons.
+            if name == label and node.get_role() in (Atspi.Role.PUSH_BUTTON, Atspi.Role.TOGGLE_BUTTON):
                 if Atspi.Action.do_action(node, 0):
                     return
         raise RuntimeError(f"Could not activate {label}")
@@ -159,7 +171,9 @@ def exercise(backend, app, desktop, root, mode):
     summary(False, ["5.2 MB", "4", "3", "1"])
     if mode in ("settings", "online"):
         press("Settings")
-        view("Software updates", "Check for updates", "Update channel", "Stable", "Beta")
+        # WebKit exposes channel buttons to AT-SPI but can flatten the
+        # unlabelled text span beside them. Verify each actual control.
+        view("Software updates", "Check for updates", "Check automatically", "Stable", "Beta")
         config = Path(os.environ["SMD_HOME"]) / "update-preferences.json"
 
         def saved(channel):
@@ -173,12 +187,23 @@ def exercise(backend, app, desktop, root, mode):
         for label in ("Stable", "Beta"):
             press(label)
             wait(app, lambda: saved(label.lower()))
-            view("Software updates", "Update channel")
+            view("Software updates", "Stable", "Beta")
             time.sleep(0.3)
         if mode == "online":
             press("Check for updates")
-            wait(app, lambda: json.loads(config.read_text())["lastCheck"] > 0)
-            view("Software updates", "Update channel")
+            # Both success and failure schedule another check. A rate limit
+            # must be reported as a failed live probe, never as a timeout
+            # or a successful check just because the preferences changed.
+            wait(app, lambda: json.loads(config.read_text())["nextCheck"] > 0, timeout=35)
+            state = json.loads(config.read_text())
+            if state["lastCheck"] == 0:
+                screenshot(backend, app.pid, "updates")
+                labels = [name for name, _ in view("Check for updates")]
+                raise RuntimeError(f"Live check failed. Retry at {state['nextCheck']}. "
+                                   f"Settings: {labels[labels.index('Check for updates'):][:4]}")
+            if state["nextCheck"] - state["lastCheck"] != 86400:
+                raise AssertionError("A successful check did not schedule the next daily check")
+            view("Software updates", "Stable", "Beta")
         screenshot(backend, app.pid, "updates")
         print(backend, "PASS update preferences and consent isolation", mode, flush=True)
 

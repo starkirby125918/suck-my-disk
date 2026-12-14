@@ -1,4 +1,4 @@
-# Windows and Linux · 0.4.0-beta.1
+# Windows and Linux · 0.5.0-beta.1
 
 **English** · [简体中文](README.zh-CN.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
 
@@ -8,13 +8,13 @@
 
 ## Run a local build
 
-These x86-64 beta builds are local, unsigned and unpublished. Extract each portable archive into its own empty directory and run the examples there. The Windows GUI requires administrator privileges at launch.
+The local x86-64 beta is unpublished. The update manifest carries an Ed25519 signature. Windows executables do not carry Authenticode signatures. Extract each portable archive into its own empty directory and run the examples there. The Windows GUI requires administrator privileges at launch.
 
 | Target | Package | Requirements |
 |---|---|---|
 | Windows portable | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
-| Windows CLI installer | `smd-cli-0.4.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
-| Windows desktop installer | `smd-gui-0.4.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
+| Windows CLI installer | `smd-cli-0.5.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
+| Windows desktop installer | `smd-gui-0.5.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
 | Linux CLI, including servers | `smd-linux-x64.tar.gz` | `smd` needs compatible glibc and system libraries. No desktop, GTK, WebKitGTK, Node, session bus or interactive terminal required. |
 | Linux desktop | `smd-gui-linux-x64.tar.gz` | `smd-gui` needs a graphical session, GTK 3 and WebKitGTK 4.1. Tray support depends on the desktop and its indicator libraries. |
 
@@ -22,7 +22,7 @@ Debian 12 offers `smd-cli` and `smd-gui` as separate amd64 `.deb` packages. They
 
 ### Install on Windows
 
-1. Exit both programs and back up the whole `%LOCALAPPDATA%\smd-port` directory, including SQLite sidecars. First use upgrades the state database. Update the CLI and GUI together. Older binaries cannot open the new schema. For rollback, preserve the new data separately and restore the old backup.
+1. Exit both programs and back up the whole `%LOCALAPPDATA%\smd-port` directory, including SQLite sidecars. Versions 0.4 and 0.5 share schema v3. Moving from 0.3 or earlier upgrades the database. Update both components together. Older binaries cannot open v3. For rollback, preserve the new data separately and restore the old backup.
 2. **CLI setup** installs two equivalent commands in `%LOCALAPPDATA%\Programs\SuckMyDisk\CLI` and adds the directory to the user `PATH` when needed. Restart the terminal and check `smd --version` and `suck-my-disk --version`. Use `Get-Command smd,suck-my-disk -All` to check name conflicts. Removal only touches a PATH entry identifiable as the installer's own.
 3. **GUI setup** accepts a new private folder on a fixed local drive writable by the current user, such as `D:\Apps\SuckMyDisk\GUI`. Upgrades reuse that location. To change it, uninstall the GUI and reinstall. Setup runs as the current user.
 4. Launch via Start, Explorer or `Start-Process .\smd-gui.exe -ArgumentList '--demo'`. Both installed and portable Windows GUIs require administrator privileges. Follow Windows UAC policy. Cancelling the prompt prevents startup. Using another administrator account changes the home and state directory. Recycling requires a verified match with the desktop owner. Elevated mode uses only machine-registered Git and restricts cleanup if verification fails. The CLI requests no elevation.
@@ -83,6 +83,7 @@ Use `smd --help` for syntax. Examples use `smd` on the search path. Replace it w
 | `journal` | Shows up to 500 recent actions in the selected scope, including available recovery IDs. |
 | `restore <id>` | Previews restoration to the original location from a Linux journal receipt. Reusing a path or a cleanup plan ID is not supported. |
 | `history` / `volumes` | Read daily samples or list recognized local volume roots. Use the positional volume argument to restrict `things` and `reclaim` to external-volume project and media rules. |
+| `update [--channel stable or beta] [--from <directory>] [--stage <new-directory> or --install --yes]` | Checks only by default. Supports a signed offline mirror. Choose either staging or installation. |
 | `update --check <bundle> [--stage <new-directory>]` | Checks a local update bundle. Explicit staging writes into a new directory without starting the program. |
 
 ## Review, confirm and recover
@@ -133,7 +134,28 @@ Exit codes are `0` for success under the exclusion rules, `1` for runtime or I/O
 - **Windows.** Scan local fixed or removable drives. Reparse points and offline or recall-marked objects are excluded. Recycling is limited to a desktop Shell on local fixed NTFS, with ordinary drive-letter paths below 260 UTF-16 code units. The Shell veto and outcome checks were tested with simulated callbacks. Actual recovery, disabled bins and quota limits still require isolated Windows tests.
 - **Both.** Scans stay on the selected volume and avoid following links. Protected paths, including `.ssh`, `.gnupg` and `.dsh`, are skipped. No privileged helper is installed. Index memory grows with entry count. Not every filesystem, native Wayland session, removable drive or distribution has been tested.
 
-## Offline updates
+## Software updates
+
+From 0.4 or earlier, manually install a key-enabled 0.5 build once. Open **Settings → Software updates**. The default channel matches the build. Stable accepts final versions only. Beta also accepts newer stable versions. Scheduled checks start at least 30 seconds after launch, repeat every 24 hours and retry failures after an hour. Preferences and the last check time persist locally. Only automatic checking is on by default.
+
+- Checks contact this fork's [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases) and send the app version without scan data. Turn off scheduled checks to use manual checks only. Demo mode does not check. Builds without an embedded public key disable updates.
+- Scanning, cleanup, pending previews and read-only reports pause updates. Downloads are held in memory for this session. Review the notes and install immediately or confirm installation on exit in the native dialog. The exit grant requires a downloaded, verified release to take effect. Preference changes revoke it. Reopen the application after the update.
+- Registered Windows components hand off to the same desktop user's installer. Optionally include an existing CLI. Check both versions after the installers finish. Each component attempts rollback independently on installation failure. If the administrator and desktop identities differ, use a normal terminal as the original user. Windows portable users can stage files and switch versions manually.
+- For Linux `/usr/bin` installations, use a configured trusted APT repository. System policy controls unattended upgrades. Local builds never add a repository. User-owned Linux portable copies exchange one component in place and keep `smd.previous-*` or `smd-gui.previous-*`. Failed postchecks trigger a rollback attempt. Self-replacement refuses root, shared files, unsafe parent directories and system locations.
+- Before in-app installation, an existing SQLite database is backed up to `before-<version>-*.sqlite` under the state directory. Backup failure stops installation. Before restoring, close both programs and save the current state to retain any newer journal entries. Windows setup caches and previous copies remain local. Back up manually before system package upgrades or manual installations.
+
+```sh
+smd update --json
+smd update --channel stable
+smd update --stage ./next-version
+smd update --from ./signed-mirror --channel beta --json
+```
+
+To install, repeat with `--install --yes` and omit `--stage` and its directory. This selects the newest eligible release at invocation. Use `--from` to pin a release mirror containing `smd-update.json`, `smd-update.json.sig` and the relevant components. Local mirror mode never falls back to the network. Staging requires a new directory. Linux staged files have no execute bit. The current version and downgrades are rejected. On Windows, `pending: true` means the handoff was accepted. Verify the version on the next launch.
+
+Maintainers can use [release.py](packaging/release.py) to build, assemble and verify seven packages and [apt_repo.py](packaging/apt_repo.py) to prepare a separately signed local repository. Sign the exact manifest bytes and use release tags `port-v<version>`, marking Beta builds as prereleases. The signed notes and metadata expire in 30 days by default, at most 90. The packaging tools never upload files. For the first install, establish trust independently of the downloaded directory.
+
+### Legacy offline format
 
 A verification directory contains `release.json`, `release.json.sig`, `SHA256SUMS` and the appropriate archive. The checker verifies an Ed25519 signature, release metadata, hashes and archive layout. Builds without `SMD_UPDATE_PUBLIC_KEY` embedded at compile time refuse verification. A runtime variable cannot supply trust. The Linux CLI checks the CLI package. In desktop Settings, verify the GUI bundle and choose a parent directory to stage it. The app rechecks the signature and reviewed package identity before extraction.
 
@@ -167,15 +189,15 @@ On Windows, launch the GUI with Explorer or PowerShell `Start-Process .\target\r
 
 ### Windows installer builds
 
-Run from the repository root with Python 3.11+, Unicode NSIS 3, MSVC x86 and x64 build tools and the Windows SDK. This example keeps the beta in a separate build directory. The packaging step refuses an existing installer filename. `--check` inspects existing packages without running them.
+Run from the repository root with Python 3.11+, Unicode NSIS 3, MSVC x86 and x64 build tools, the Windows SDK, CMake and NASM. This example keeps the beta in a separate build directory. The packaging step refuses an existing installer filename. `--check` inspects existing packages without running them.
 
 ```powershell
-cargo build --manifest-path port/Cargo.toml --target-dir port/target/perf-release --release --locked -p smd-cli -p smd-gui
-python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release
-python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release --check
+cargo build --manifest-path port/Cargo.toml --target-dir port/target/auto-release --release --locked -p smd-cli -p smd-gui
+python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release
+python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release --check
 ```
 
-Find the files in `port/target/windows-040`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
+Find the files in `port/target/windows-050`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
 
 ## Reproduce the checks
 
@@ -207,7 +229,7 @@ cargo run --locked -p smd-gui -- target/Studio
 
 Place the same `scan_profile.rs` under `smd-engine/examples/` in both checkouts. In each, run `cargo build --release --locked -p smd-engine --example scan_profile`. Use `python -B fixtures/compare_scans.py <old-example> <new-example> --files 30000 --threads 1 8 --rounds 5`. After warmup, the script alternates builds on one synthetic tree, comparing native paths, identities, times, links, allocations, errors and recognition. It normalizes live free space only during classification and checks the cache against the original values.
 
-Compared with 0.3.0-beta.1, the median combined time for indexing, recognition and index storage with eight workers fell from 1.103 to 0.900 s on Windows and 0.217 to 0.139 s in Debian. Node digests, report digests and independent counts matched. These timings exclude the GUI, saving the full report and cache reads. The CLI measurements below are a separate experiment.
+In 0.4.0-beta.1 compared with 0.3.0-beta.1, the median combined time for indexing, recognition and index storage with eight workers fell from 1.103 to 0.900 s on Windows and 0.217 to 0.139 s in Debian. Node digests, report digests and independent counts matched. These timings exclude the GUI, saving the full report and cache reads. The CLI measurements below are a separate experiment.
 
 Run `cargo test --release --locked -p smd-engine --lib -- store::snapshot::tests --include-ignored --test-threads=1` for the default limit tests. Allow about 1 GiB of memory and 1.1 GB of temporary space. On Windows, `python -B fixtures/windows_safety.py target/release/smd.exe` leaves the host Recycle Bin alone. Live Shell tests require a separate Windows Sandbox guest. Run `python3 -B fixtures/linux_gui.py /usr/bin/smd-gui` for Linux desktop tests. See the script for dependencies.
 
@@ -220,4 +242,4 @@ The 100,000-name fixture had 99,998 distinct files, 426 subdirectories and 143,7
 | Windows 11 x64 | 5,412,640 | 9.9244 / 3.6452 / 2.8757 | 41,390,080 |
 | Debian 12 x64 container | 29,310,976 | 0.6836 / 0.4698 / 0.4674 | 27,328,512 |
 
-These are single runs of this beta with `stress.py`. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only. See [test coverage](../docs/test-parity.md) for verification scope and gaps.
+These are single runs of 0.4.0-beta.1 with `stress.py`. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only. See [test coverage](../docs/test-parity.md) for verification scope and gaps.

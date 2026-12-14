@@ -1,4 +1,4 @@
-# Windows 与 Linux · 0.4.0-beta.1
+# Windows 与 Linux · 0.5.0-beta.1
 
 [English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
 
@@ -8,13 +8,13 @@
 
 ## 试用本地构建包
 
-以下 x86-64 测试包仅在本地构建，未对外发布或签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。Windows 图形版启动需要管理员权限。
+本地 x86-64 测试版尚未发布。更新清单使用 Ed25519 签名，Windows 文件未做 Authenticode 签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。Windows 图形版启动需要管理员权限。
 
 | 目标 | 本地构建包 | 运行条件 |
 |---|---|---|
 | Windows 便携版 | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
-| Windows 命令行安装器 | `smd-cli-0.4.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
-| Windows 图形版安装器 | `smd-gui-0.4.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
+| Windows 命令行安装器 | `smd-cli-0.5.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
+| Windows 图形版安装器 | `smd-gui-0.5.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
 | Linux 命令行，含服务器 | `smd-linux-x64.tar.gz` | `smd` 需要兼容的 glibc 及系统库，无需桌面、GTK、WebKitGTK、Node、会话总线或交互终端。 |
 | Linux 桌面 | `smd-gui-linux-x64.tar.gz` | `smd-gui` 需要图形会话、GTK 3 及 WebKitGTK 4.1。托盘功能取决于桌面和指示器库。 |
 
@@ -22,7 +22,7 @@ Debian 12 也可以单独安装 `smd-cli` 或 `smd-gui` 的 amd64 `.deb`。两�
 
 ### Windows 安装
 
-1. 升级前退出两个程序，备份整个 `%LOCALAPPDATA%\smd-port`，包括 SQLite 附属文件。首次使用新版会升级状态库，旧版无法打开新版库。请同时更新 CLI 和 GUI。回退须另行保留新版数据，再恢复旧版备份。
+1. 升级前退出两个程序，备份整个 `%LOCALAPPDATA%\smd-port`，包括 SQLite 附属文件。0.4 和 0.5 共用 v3 状态库，从 0.3 及以前升级会迁移状态库，旧版无法打开新版库。请同时更新 CLI 和 GUI。回退须另行保留新版数据，再恢复旧版备份。
 2. **命令行安装器**在当前用户的 `%LOCALAPPDATA%\Programs\SuckMyDisk\CLI` 安装两个等价命令，按需追加用户 `PATH`。关闭并重新打开终端，用 `smd --version`、`suck-my-disk --version` 检查。若同名命令优先，用 `Get-Command smd,suck-my-disk -All` 查看来源。卸载只移除能明确归属本安装器的路径项。
 3. **图形版安装器**首次安装可选本地固定盘上尚未创建、当前用户可写的专用目录，例如 `D:\Apps\SuckMyDisk\GUI`。升级沿用原位置。需换路径时先卸载图形版，再重装。安装器本身以普通用户运行。
 4. 用开始菜单、资源管理器或 `Start-Process .\smd-gui.exe -ArgumentList '--demo'` 启动。安装版与便携版均要求管理员权限。按 Windows 策略完成 UAC，取消则不会启动。使用其他管理员账号时，主目录和状态库属于该账号，桌面身份无法核对时不可回收。提权时只信任系统级注册的 Git，无法验证时相关清理项受限。CLI 不主动提权。
@@ -83,6 +83,7 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 | `journal` | 查看所选范围内最近 500 条操作记录和可用的还原编号。 |
 | `restore <id>` | 使用 Linux 日志中的还原编号预览还原到原位置。不能用路径或清理计划编号代替。 |
 | `history` / `volumes` | 查看每日采样或列出可识别的本地卷根。将卷根作为位置参数传给 `things` 和 `reclaim`，按外接卷规则仅识别项目与媒体。 |
+| `update [--channel stable或beta] [--from <目录>] [--stage <新目录> 或 --install --yes]` | 默认只查新。可离线读取带签名的新版镜像。暂存和安装互斥。 |
 | `update --check <bundle> [--stage <new-directory>]` | 验证本地更新包。显式指定暂存目录后解包到新位置，不启动程序。 |
 
 ## 预演、确认与恢复
@@ -133,7 +134,28 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 - **Windows。** 可扫描本地固定盘或可移动盘，跳过重解析点、离线项及带召回标记的对象。回收仅限有桌面 Shell 的本地固定 NTFS 盘，使用短于 260 个 UTF-16 码元的普通盘符路径。Shell 否决与结果核验已用模拟回调测试。真实还原、禁用回收站和配额上限仍需在隔离 Windows 账号验证。
 - **两端。** 扫描限于所选卷，不跟随链接。跳过 `.ssh`、`.gnupg` 和 `.dsh` 等受保护路径。不安装提权助手。索引内存随条目数量增长。文件系统、原生 Wayland 会话、可移动盘和发行版尚未全部验证。
 
-## 离线更新
+## 软件更新
+
+0.4 及更早版本请先手动安装一次带公钥的 0.5 版本。在 **设置 → 软件更新** 选择稳定版或 Beta。默认跟随构建通道。稳定版只接收正式版本，Beta 也接收更新的正式版。首次检查至少等启动 30 秒，之后正常间隔 24 小时，失败 1 小时后重试。上次检查时间和偏好保存在本机。默认开启自动检查，下载和安装需另行开启。
+
+- 更新源固定为本分支的 [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases)。检查会向 GitHub 发送请求和程序版本，不发送扫描内容。关闭自动检查可保留手动检查。演示模式不检查。未内置公钥的自行构建版会禁用更新。
+- 扫描、清理、预演或报告只读时暂停更新。已下载内容只在本次运行中保留。可审阅更新说明并立即安装，或经原生确认授权本次退出时安装。更改通道或偏好会撤销授权。退出时安装要求已下载并验签。更新后手动重新打开。
+- Windows 安装版交给同一桌面用户的安装器，可同步已安装的 CLI。交接后分别检查版本。单组件安装失败时尝试恢复旧目录，两组件分别提交。管理员身份与桌面不符时改用原登录用户的普通终端。Windows 便携版只提供暂存，手动换版本。
+- Linux 的 `/usr/bin` 版本请用已配置的可信 APT 源升级，自动升级由系统策略管理。本地测试包不会添加源。Linux 用户自有的便携版可在原位置交换当前组件，保留 `smd.previous-*` 或 `smd-gui.previous-*`。校验失败时自动尝试换回。禁止 root、共享文件、非私有目录或系统位置自替换。
+- 应用内安装前如存在状态库，会将一致的副本保存至状态目录下的 `before-<版本>-*.sqlite`。备份失败会停止安装。恢复前关闭两个入口并备份最新状态，避免覆盖后续清理日志。Windows 安装缓存和旧版备份保留在本机。系统包升级和手动安装前请自行备份。
+
+```sh
+smd update --json
+smd update --channel stable
+smd update --stage ./next-version
+smd update --from ./signed-mirror --channel beta --json
+```
+
+确定更新时，用相同参数追加 `--install --yes`，去掉 `--stage` 和目录。该命令安装执行时最新的合格版本，若需指定某次发布请用 `--from`。镜像需含 `smd-update.json`、`smd-update.json.sig` 及相应组件。镜像模式不会回退联网。暂存目录必须新建，Linux 暂存文件没有执行位。当前版本及更早版本会被拒绝。Windows 安装请求返回 `pending: true` 表示已交接，下次启动后核对版本。
+
+维护者可用 [release.py](packaging/release.py) 构建、汇总并核验七个产物，再用 [apt_repo.py](packaging/apt_repo.py) 准备独立签名的本地仓库。签署原始清单，按 `port-v<版本>` 创建发布，Beta 标记为预发布。更新说明写入签名清单，默认有效期 30 天，最长 90 天。发版工具不会上传文件。首次安装请通过单独可信渠道确认来源，勿信任下载目录自带的公钥。
+
+### 兼容旧版离线格式
 
 校验目录需包含 `release.json`、`release.json.sig`、`SHA256SUMS` 和对应压缩包。程序核对 Ed25519 签名、版本信息、哈希及包内结构。未在编译时内置 `SMD_UPDATE_PUBLIC_KEY` 的版本会拒绝验证。不能用运行时环境变量指定信任来源。Linux 命令行验证命令行包。图形版可在设置中验签，再选择暂存位置的父目录。解包前将再次验签，并核对是否仍为审阅过的包。
 
@@ -167,15 +189,15 @@ Windows 请用资源管理器或 PowerShell `Start-Process .\target\release\smd-
 
 ### Windows 安装器构建
 
-在仓库根运行，需 Python 3.11+、Unicode NSIS 3、MSVC x86/x64 构建工具及 Windows SDK。此例用独立目录构建测试版。打包脚本拒绝覆盖同名安装器。`--check` 检查已有包，不运行安装程序。
+在仓库根运行，需 Python 3.11+、Unicode NSIS 3、MSVC x86/x64 构建工具、Windows SDK、CMake 和 NASM。此例用独立目录构建测试版。打包脚本拒绝覆盖同名安装器。`--check` 检查已有包，不运行安装程序。
 
 ```powershell
-cargo build --manifest-path port/Cargo.toml --target-dir port/target/perf-release --release --locked -p smd-cli -p smd-gui
-python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release
-python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release --check
+cargo build --manifest-path port/Cargo.toml --target-dir port/target/auto-release --release --locked -p smd-cli -p smd-gui
+python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release
+python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release --check
 ```
 
-产物在 `port/target/windows-040`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
+产物在 `port/target/windows-050`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
 
 ## 复现检查
 
@@ -207,7 +229,7 @@ cargo run --locked -p smd-gui -- target/Studio
 
 在本版和旧版的 `smd-engine/examples/` 中使用相同的 `scan_profile.rs`，分别执行 `cargo build --release --locked -p smd-engine --example scan_profile`。运行 `python -B fixtures/compare_scans.py <旧版示例路径> <新版示例路径> --files 30000 --threads 1 8 --rounds 5`。该脚本先预热，再在同一棵临时树上交替运行，比较原生路径、身份、时间、链接、分配量、错误及分类结果。仅在分类时固定实时可用空间，另按原值检查缓存往返。
 
-相对 0.3.0-beta.1，8 线程下索引、分类与保存索引合计中位数，Windows 为 1.103 → 0.900 秒，Debian 容器为 0.217 → 0.139 秒。各组逐项摘要和独立清单一致。这里只统计三个阶段，不含 GUI、完整报告写入或读取缓存。下表是另一组独立的 CLI 测量。
+0.4.0-beta.1 相对 0.3.0-beta.1，8 线程下索引、分类与保存索引合计中位数，Windows 为 1.103 → 0.900 秒，Debian 容器为 0.217 → 0.139 秒。各组逐项摘要和独立清单一致。这里只统计三个阶段，不含 GUI、完整报告写入或读取缓存。下表是另一组独立的 CLI 测量。
 
 用 `cargo test --release --locked -p smd-engine --lib -- store::snapshot::tests --include-ignored --test-threads=1` 运行默认上限回归，需预留约 1 GiB 内存和 1.1 GB 临时空间。Windows 原生非破坏性检查用 `python -B fixtures/windows_safety.py target/release/smd.exe`，真实回收仅在 Windows Sandbox 来宾中单独测试。Linux 桌面用 `python3 -B fixtures/linux_gui.py /usr/bin/smd-gui`，依赖见脚本。
 
@@ -220,4 +242,4 @@ cargo run --locked -p smd-gui -- target/Studio
 | Windows 11 x64 | 5,412,640 | 9.9244 / 3.6452 / 2.8757 | 41,390,080 |
 | Debian 12 x64 容器 | 29,310,976 | 0.6836 / 0.4698 / 0.4674 | 27,328,512 |
 
-以上为本版 `stress.py` 单次实测，耗时含进程启动和索引落盘。文件系统、机器负载及操作系统缓存不同，数据仅作各自环境的参考。验证范围和缺口见 [测试对照](../docs/test-parity.zh-CN.md)。
+以上为 0.4.0-beta.1 的 `stress.py` 单次实测，耗时含进程启动和索引落盘。文件系统、机器负载及操作系统缓存不同，数据仅作各自环境的参考。验证范围和缺口见 [测试对照](../docs/test-parity.zh-CN.md)。
