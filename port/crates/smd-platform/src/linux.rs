@@ -3,10 +3,16 @@ use smd_core::Node;
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(target_env = "gnu")]
+use std::os::unix::fs::DirEntryExt;
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::PathBuf;
 use std::{io, path::Path};
 
+// libc currently exposes struct statx on GNU Linux only.
+#[cfg(target_env = "gnu")]
+#[path = "linux_scan.rs"]
+mod scan;
 #[path = "linux_trash.rs"]
 mod trash;
 pub(super) use trash::{RestoreProof, open_trash, recycle, restore};
@@ -15,6 +21,9 @@ pub(super) struct Volume {
     root: PathBuf,
     handle: File,
     device: u64,
+    // Fingerprinting, reading and recovery never initialize the scan fast path.
+    #[cfg(target_env = "gnu")]
+    lookup: scan::Lookup,
 }
 
 // O_PATH never opens a file for data access, even for a FIFO or device.
@@ -79,6 +88,8 @@ pub(super) fn open_root(root: &Path) -> io::Result<Volume> {
         root: root.to_owned(),
         device: handle.metadata()?.dev(),
         handle,
+        #[cfg(target_env = "gnu")]
+        lookup: scan::Lookup::default(),
     })
 }
 
@@ -175,7 +186,26 @@ impl Volume {
         entry: fs::DirEntry,
         path: PathBuf,
     ) -> io::Result<Option<Node>> {
-        let handle = match open(parent.as_raw_fd(), &entry.file_name(), false) {
+        // Only names from this directory's read_dir iterator reach this point.
+        // Directory traversal and all operations on actual data still go
+        // through openat2 and revalidate the resulting descriptor.
+        let name = entry.file_name();
+        #[cfg(target_env = "gnu")]
+        if let Some(boundary) = self.lookup.boundary(&self.handle, self.device)
+            && let Some(meta) = boundary.inspect(parent, &name, entry.ino())
+        {
+            return Ok(Some(meta.into_node(path)));
+        }
+        self.inspect_by_handle(parent, &name, path)
+    }
+
+    fn inspect_by_handle(
+        &self,
+        parent: &File,
+        name: &OsStr,
+        path: PathBuf,
+    ) -> io::Result<Option<Node>> {
+        let handle = match open(parent.as_raw_fd(), name, false) {
             Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ELOOP)) => {
                 return Ok(None);
             }
@@ -238,6 +268,11 @@ fn mount_point(line: &[u8]) -> Option<PathBuf> {
     if matches!(kind, b"tmpfs" | b"overlay") && path != b"/" {
         return None;
     }
+    let path = PathBuf::from(OsStr::from_bytes(&mount_bytes(path)?));
+    path.is_absolute().then_some(path)
+}
+
+fn mount_bytes(path: &[u8]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(path.len());
     let mut src = path.iter().copied();
     while let Some(b) = src.next() {
@@ -253,8 +288,7 @@ fn mount_point(line: &[u8]) -> Option<PathBuf> {
             _ => return None,
         });
     }
-    let path = PathBuf::from(OsStr::from_bytes(&bytes));
-    path.is_absolute().then_some(path)
+    Some(bytes)
 }
 
 /// Local mounts in this process's mount namespace. Discovery never walks them.

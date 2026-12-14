@@ -9,11 +9,13 @@ use std::os::windows::{
 };
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandleEx, GetLogicalDrives,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileBasicInfo, FileIdInfo,
+    FileStandardInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW,
+    GetFileInformationByHandleEx, GetLogicalDrives, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
 
@@ -45,6 +47,26 @@ fn open(path: &Path) -> io::Result<File> {
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
         .open(path)
+}
+
+// A full GetFileInformationByHandle also asks for a legacy file ID and sizes.
+// We already request the 128-bit ID and FILE_STANDARD_INFO separately.
+fn attributes_and_mtime(file: &File) -> io::Result<(u32, u64)> {
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: file remains open and FileBasicInfo writes FILE_BASIC_INFO.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        let meta = file.metadata()?;
+        return Ok((meta.file_attributes(), meta.last_write_time()));
+    }
+    Ok((info.FileAttributes, info.LastWriteTime as u64))
 }
 
 fn identity(file: &File) -> io::Result<FILE_ID_INFO> {
@@ -126,16 +148,31 @@ fn local_path(path: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+// GetFileAttributesW reports the link's own flags. It is only a prefilter:
+// every accepted directory is opened and its handle is checked again.
+fn directory_attributes(path: &Path) -> io::Result<u32> {
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    if wide[..wide.len() - 1].contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: wide is NUL-terminated and valid throughout the call.
+    let flags = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if flags == INVALID_FILE_ATTRIBUTES {
+        return Ok(fs::symlink_metadata(path)?.file_attributes());
+    }
+    Ok(flags)
+}
+
 fn open_directory(path: &Path) -> io::Result<File> {
-    if excluded(fs::symlink_metadata(path)?.file_attributes()) {
+    if excluded(directory_attributes(path)?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "scan root contains a reparse point or offline entry",
         ));
     }
     let file = open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_dir() || excluded(meta.file_attributes()) {
+    let (flags, _) = attributes_and_mtime(&file)?;
+    if flags & FILE_ATTRIBUTE_DIRECTORY == 0 || excluded(flags) {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
             "expected a local directory",
@@ -266,10 +303,11 @@ impl Volume {
         // entry.path() is verbatim. The public index uses the caller's native
         // absolute prefix so paths compare with ordinary user-selected roots.
         let handle = open(&entry.path())?;
-        let meta = handle.metadata()?;
-        if excluded(meta.file_attributes()) || !(meta.is_file() || meta.is_dir()) {
+        let (flags, last_write) = attributes_and_mtime(&handle)?;
+        if excluded(flags) {
             return Ok(None);
         }
+        let is_dir = flags & FILE_ATTRIBUTE_DIRECTORY != 0;
         let id = identity(&handle)?;
         if id.VolumeSerialNumber != self.serial {
             return Ok(None);
@@ -283,20 +321,16 @@ impl Volume {
         }
         Ok(Some(Node {
             path,
-            is_dir: meta.is_dir(),
+            is_dir,
             id: u128::from_le_bytes(id.FileId.Identifier),
-            logical: if meta.is_dir() {
-                0
-            } else {
-                sizes.EndOfFile as u64
-            },
-            bytes: if meta.is_dir() {
+            logical: if is_dir { 0 } else { sizes.EndOfFile as u64 },
+            bytes: if is_dir {
                 0
             } else {
                 sizes.AllocationSize as u64
             },
             // FILETIME counts 100 ns periods from 1601-01-01 UTC.
-            modified: (meta.last_write_time() / 10_000_000) as i64 - 11_644_473_600,
+            modified: (last_write / 10_000_000) as i64 - 11_644_473_600,
             links: u64::from(sizes.NumberOfLinks),
             incomplete: false,
         }))
@@ -317,12 +351,13 @@ pub fn volumes() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    use crate::tests::Fixture;
 
     #[test]
     fn reparse_and_recall_flags_exclude_files_and_directories() {
         assert!(!excluded(FILE_ATTRIBUTE_DIRECTORY));
         for flag in [
+            FILE_ATTRIBUTE_DEVICE,
             FILE_ATTRIBUTE_REPARSE_POINT,
             FILE_ATTRIBUTE_OFFLINE,
             FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -331,5 +366,65 @@ mod tests {
             assert!(excluded(flag));
             assert!(excluded(flag | FILE_ATTRIBUTE_DIRECTORY));
         }
+    }
+
+    #[test]
+    fn scan_matches_full_handle_metadata_for_each_native_name() {
+        let fixture = Fixture::new();
+        let root = local_path(&fixture.0).unwrap();
+        let data = root.join("中文 🦀.bin");
+        fs::write(&data, [1; 8193]).unwrap();
+        fs::hard_link(&data, root.join("alias")).unwrap();
+        fs::write(root.join("empty"), []).unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+
+        let volume = open_root(&fixture.0).unwrap();
+        let dir = volume.directory(&fixture.0, None).unwrap();
+        let mut checked = 0;
+        for entry in dir.entries {
+            let entry = entry.unwrap();
+            let path = fixture.0.join(entry.file_name());
+            let file = open(&entry.path()).unwrap();
+            let meta = file.metadata().unwrap();
+            let sizes = sizes(&file).unwrap();
+            assert_eq!(
+                attributes_and_mtime(&file).unwrap(),
+                (meta.file_attributes(), meta.last_write_time())
+            );
+            let expected = Node {
+                path: path.clone(),
+                is_dir: meta.is_dir(),
+                id: u128::from_le_bytes(identity(&file).unwrap().FileId.Identifier),
+                logical: if meta.is_dir() { 0 } else { meta.len() },
+                bytes: if meta.is_dir() {
+                    0
+                } else {
+                    sizes.AllocationSize as u64
+                },
+                modified: (meta.last_write_time() / 10_000_000) as i64 - 11_644_473_600,
+                links: u64::from(sizes.NumberOfLinks),
+                incomplete: false,
+            };
+            assert_eq!(
+                volume.inspect(&dir.handle, entry, path).unwrap(),
+                Some(expected)
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 4);
+    }
+
+    #[test]
+    fn directory_prefilter_cannot_authorize_a_same_name_replacement() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("dir");
+        fs::create_dir(&path).unwrap();
+        let volume = open_root(&fixture.0).unwrap();
+        let id = u128::from_le_bytes(identity(&open(&path).unwrap()).unwrap().FileId.Identifier);
+        assert!(volume.directory(&path, Some(id)).is_ok());
+        fs::rename(&path, fixture.0.join("before")).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(volume.directory(&path, Some(id)).is_err());
+        assert!(directory_attributes(&fixture.0.join("dir\0suffix")).is_err());
     }
 }
