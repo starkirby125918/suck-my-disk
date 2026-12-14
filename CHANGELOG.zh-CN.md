@@ -8,7 +8,8 @@ SuckMyDisk 的所有重要变化都记在这里。格式参照 [Keep a Changelog
 
 ### 新增
 
-- **本分支的 Windows 与 Linux `0.5.0-beta.1`。** [桌面端和独立命令行](port/README.zh-CN.md)共用本地索引、历史和日志。Windows 命令行安装器会把 `smd` 和 `suck-my-disk` 加入用户 PATH。图形版可选安装目录，安装时检测 WebView2，启动时请求管理员权限。
+- **本分支的 Windows 与 Linux `0.5.0-beta.2`。** [桌面端和独立命令行](port/README.zh-CN.md)共用本地索引、历史和日志。Windows 命令行安装器会把 `smd` 和 `suck-my-disk` 加入用户 PATH。图形版可选安装目录，安装时检测 WebView2，启动时请求管理员权限。
+- **Beta 2。** 更新提示区分访问拒绝、请求限流和缺少发布文件。组包前检查 Windows 可执行文件是否残留构建用户目录。
 - **软件更新。** 在设置中或通过 `smd update` 检查本分支的稳定版或 Beta，可从 GitHub 或本地镜像验签。Windows 安装版支持分别升级当前用户的组件，Linux 便携版支持原子替换并保留旧程序，系统包交给 APT。Windows 文件仍无 Authenticode 签名。
 - **大目录扫描。** 减少重复的文件属性查询和 Git 调用。索引、报告、每日历史按 256 KiB 分块写入，避免触发 SQLite 行大小上限。请先备份状态目录，再同时更新两个组件。旧版不能读取 v3 状态库。保存失败时桌面仍可只读浏览结果。
 - **预演与还原。** 预演显示移入回收站的实际占用及仍有其他硬链接引用的部分。符合条件的 Linux 项目可在日志中还原，或用 `smd restore <id>` 预览。同名目标不会被覆盖。Windows 可打开系统回收站。命令行清理和还原分别需要自己的 `--yes --plan <id>`。工具清理和浏览器记录清除可能无法撤销。

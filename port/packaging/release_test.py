@@ -39,6 +39,13 @@ def fixture(version):
 
 
 class Packaging(unittest.TestCase):
+    def test_windows_profile_paths_block_publication(self):
+        for path in (r"C:\Users\Example\.cargo\registry", "D:/USERS/Example/crates"):
+            for codec in ("utf-8", "utf-16le"):
+                with self.assertRaisesRegex(ValueError, "profile path"):
+                    r.check_build_paths(b"MZ!" + path.encode(codec))
+        r.check_build_paths(b"MZ/src/lib.rs")
+
     def test_beta_and_stable_version_boundaries(self):
         self.assertEqual(r.channel("1.2.3"), "stable")
         self.assertEqual(r.channel("0.5.0-beta.11"), "beta")

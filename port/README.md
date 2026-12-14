@@ -1,4 +1,4 @@
-# Windows and Linux · 0.5.0-beta.1
+# Windows and Linux · 0.5.0-beta.2
 
 **English** · [简体中文](README.zh-CN.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
 
@@ -13,8 +13,8 @@ The local x86-64 beta is unpublished. The update manifest carries an Ed25519 sig
 | Target | Package | Requirements |
 |---|---|---|
 | Windows portable | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
-| Windows CLI installer | `smd-cli-0.5.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
-| Windows desktop installer | `smd-gui-0.5.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
+| Windows CLI installer | `smd-cli-0.5.0-beta.2-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
+| Windows desktop installer | `smd-gui-0.5.0-beta.2-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
 | Linux CLI, including servers | `smd-linux-x64.tar.gz` | `smd` needs compatible glibc and system libraries. No desktop, GTK, WebKitGTK, Node, session bus or interactive terminal required. |
 | Linux desktop | `smd-gui-linux-x64.tar.gz` | `smd-gui` needs a graphical session, GTK 3 and WebKitGTK 4.1. Tray support depends on the desktop and its indicator libraries. |
 
@@ -138,7 +138,7 @@ Exit codes are `0` for success under the exclusion rules, `1` for runtime or I/O
 
 From 0.4 or earlier, manually install a key-enabled 0.5 build once. Open **Settings → Software updates**. The default channel matches the build. Stable accepts final versions only. Beta also accepts newer stable versions. Scheduled checks start at least 30 seconds after launch, repeat every 24 hours and retry failures after an hour. Preferences and the last check time persist locally. Only automatic checking is on by default.
 
-- Checks contact this fork's [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases) and send the app version without scan data. Turn off scheduled checks to use manual checks only. Demo mode does not check. Builds without an embedded public key disable updates.
+- Checks contact this fork's [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases) and send the app version without scan data. Turn off scheduled checks to use manual checks only. For HTTP 403, check network policy or use a local mirror. HTTP 429 or a rate-limit header indicates throttling. Demo mode does not check. Builds without an embedded public key disable updates.
 - Scanning, cleanup, pending previews and read-only reports pause updates. Downloads are held in memory for this session. Review the notes and install immediately or confirm installation on exit in the native dialog. The exit grant requires a downloaded, verified release to take effect. Preference changes revoke it. Reopen the application after the update.
 - Registered Windows components hand off to the same desktop user's installer. Optionally include an existing CLI. Check both versions after the installers finish. Each component attempts rollback independently on installation failure. If the administrator and desktop identities differ, use a normal terminal as the original user. Windows portable users can stage files and switch versions manually.
 - For Linux `/usr/bin` installations, use a configured trusted APT repository. System policy controls unattended upgrades. Local builds never add a repository. User-owned Linux portable copies exchange one component in place and keep `smd.previous-*` or `smd-gui.previous-*`. Failed postchecks trigger a rollback attempt. Self-replacement refuses root, shared files, unsafe parent directories and system locations.
@@ -189,15 +189,17 @@ On Windows, launch the GUI with Explorer or PowerShell `Start-Process .\target\r
 
 ### Windows installer builds
 
+For public Windows builds, use a separate Cargo registry and temporary folder outside user profiles. Build from a fresh target directory with Rust path remapping. Native dependencies can retain [paths that rustc cannot remap](https://doc.rust-lang.org/rustc/remap-source-paths.html). Release assembly rejects Windows executables containing user profile paths in UTF-8 or UTF-16LE.
+
 Run from the repository root with Python 3.11+, Unicode NSIS 3, MSVC x86 and x64 build tools, the Windows SDK, CMake and NASM. This example keeps the beta in a separate build directory. The packaging step refuses an existing installer filename. `--check` inspects existing packages without running them.
 
 ```powershell
 cargo build --manifest-path port/Cargo.toml --target-dir port/target/auto-release --release --locked -p smd-cli -p smd-gui
-python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release
-python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release --check
+python -B port/packaging/windows.py both --out windows-052 --release port/target/auto-release/release
+python -B port/packaging/windows.py both --out windows-052 --release port/target/auto-release/release --check
 ```
 
-Find the files in `port/target/windows-050`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
+Find the files in `port/target/windows-052`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
 
 ## Reproduce the checks
 

@@ -1,4 +1,4 @@
-# Windows 与 Linux · 0.5.0-beta.1
+# Windows 与 Linux · 0.5.0-beta.2
 
 [English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
 
@@ -13,8 +13,8 @@
 | 目标 | 本地构建包 | 运行条件 |
 |---|---|---|
 | Windows 便携版 | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
-| Windows 命令行安装器 | `smd-cli-0.5.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
-| Windows 图形版安装器 | `smd-gui-0.5.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
+| Windows 命令行安装器 | `smd-cli-0.5.0-beta.2-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
+| Windows 图形版安装器 | `smd-gui-0.5.0-beta.2-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
 | Linux 命令行，含服务器 | `smd-linux-x64.tar.gz` | `smd` 需要兼容的 glibc 及系统库，无需桌面、GTK、WebKitGTK、Node、会话总线或交互终端。 |
 | Linux 桌面 | `smd-gui-linux-x64.tar.gz` | `smd-gui` 需要图形会话、GTK 3 及 WebKitGTK 4.1。托盘功能取决于桌面和指示器库。 |
 
@@ -138,7 +138,7 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 
 0.4 及更早版本请先手动安装一次带公钥的 0.5 版本。在 **设置 → 软件更新** 选择稳定版或 Beta。默认跟随构建通道。稳定版只接收正式版本，Beta 也接收更新的正式版。首次检查至少等启动 30 秒，之后正常间隔 24 小时，失败 1 小时后重试。上次检查时间和偏好保存在本机。默认开启自动检查，下载和安装需另行开启。
 
-- 更新源固定为本分支的 [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases)。检查会向 GitHub 发送请求和程序版本，不发送扫描内容。关闭自动检查可保留手动检查。演示模式不检查。未内置公钥的自行构建版会禁用更新。
+- 更新源固定为本分支的 [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases)。检查会向 GitHub 发送请求和程序版本，不发送扫描内容。关闭自动检查可保留手动检查。HTTP 403 时请核对网络策略或使用本地镜像，HTTP 429 或响应头有明确限流信息时请稍后重试。演示模式不检查。未内置公钥的自行构建版会禁用更新。
 - 扫描、清理、预演或报告只读时暂停更新。已下载内容只在本次运行中保留。可审阅更新说明并立即安装，或经原生确认授权本次退出时安装。更改通道或偏好会撤销授权。退出时安装要求已下载并验签。更新后手动重新打开。
 - Windows 安装版交给同一桌面用户的安装器，可同步已安装的 CLI。交接后分别检查版本。单组件安装失败时尝试恢复旧目录，两组件分别提交。管理员身份与桌面不符时改用原登录用户的普通终端。Windows 便携版只提供暂存，手动换版本。
 - Linux 的 `/usr/bin` 版本请用已配置的可信 APT 源升级，自动升级由系统策略管理。本地测试包不会添加源。Linux 用户自有的便携版可在原位置交换当前组件，保留 `smd.previous-*` 或 `smd-gui.previous-*`。校验失败时自动尝试换回。禁止 root、共享文件、非私有目录或系统位置自替换。
@@ -189,15 +189,17 @@ Windows 请用资源管理器或 PowerShell `Start-Process .\target\release\smd-
 
 ### Windows 安装器构建
 
+Windows 公开构建使用用户目录外的独立 Cargo 缓存和临时目录，配合全新构建目录和 Rust 路径映射。[rustc 路径映射](https://doc.rust-lang.org/rustc/remap-source-paths.html)可能遗漏原生依赖中的路径。组包时检查 Windows 程序的 UTF-8 和 UTF-16LE 内容，发现用户目录路径即停止。
+
 在仓库根运行，需 Python 3.11+、Unicode NSIS 3、MSVC x86/x64 构建工具、Windows SDK、CMake 和 NASM。此例用独立目录构建测试版。打包脚本拒绝覆盖同名安装器。`--check` 检查已有包，不运行安装程序。
 
 ```powershell
 cargo build --manifest-path port/Cargo.toml --target-dir port/target/auto-release --release --locked -p smd-cli -p smd-gui
-python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release
-python -B port/packaging/windows.py both --out windows-050 --release port/target/auto-release/release --check
+python -B port/packaging/windows.py both --out windows-052 --release port/target/auto-release/release
+python -B port/packaging/windows.py both --out windows-052 --release port/target/auto-release/release --check
 ```
 
-产物在 `port/target/windows-050`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
+产物在 `port/target/windows-052`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
 
 ## 复现检查
 

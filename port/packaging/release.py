@@ -218,6 +218,15 @@ def linux_executable(data, kind, version, docs):
     return exe, binary
 
 
+def check_build_paths(data):
+    """Catch personal profile paths produced by rustc and native C dependencies."""
+    lower = data.lower()
+    for prefix in (b":\\users\\", b":/users/"):
+        require(prefix not in lower and prefix.decode().encode("utf-16le") not in lower,
+                "Windows image embeds a user profile path. Rebuild using a clean CARGO_HOME "
+                "outside user profiles with --remap-path-prefix and a fresh target directory.")
+
+
 def windows_executable(data, kind, version, docs):
     _, entries = windows.blocks(data, data.index(windows.SIGNATURE) - 4)
     candidates = [part for part in entries[1:] if part.startswith(b"MZ")
@@ -225,6 +234,7 @@ def windows_executable(data, kind, version, docs):
     license_data = [part for part in entries[1:] if part.replace(b"\r\n", b"\n") == docs["LICENSE"]]
     require(len(candidates) == len(license_data) == 1, "Missing or ambiguous NSIS payload")
     windows.verify(data, kind, version, candidates[0], license_data[0])
+    check_build_paths(candidates[0])
     return candidates[0]
 
 

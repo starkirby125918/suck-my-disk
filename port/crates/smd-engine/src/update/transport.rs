@@ -76,6 +76,27 @@ fn bounded(mut reader: impl Read, limit: u64, cancel: &AtomicBool) -> Result<Vec
     Ok(output)
 }
 
+// GitHub returns 403 for access controls as well as throttling. Never echo
+// response bodies or private redirect URLs into a diagnostic.
+fn failure(code: u16, headers: &reqwest::header::HeaderMap) -> String {
+    let limited = code == 429
+        || (code == 403
+            && (headers.contains_key("retry-after")
+                || headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|v| v == "0")));
+    if limited {
+        return format!(
+            "GitHub HTTP {code} · Rate limited. Retry later or use a signed mirror. / 请求受限，请稍后重试或使用本地签名镜像。"
+        );
+    }
+    match code {
+        403 => "GitHub HTTP 403 · Access denied. Check network policy or use a signed mirror. / 访问被拒，请检查网络策略或使用本地签名镜像。".into(),
+        404 => "GitHub HTTP 404 · Release or asset unavailable. / 未找到发布版本或更新文件。".into(),
+        _ => format!("Update HTTP {code} / 更新服务返回 {code}"),
+    }
+}
+
 impl Fetch for Http {
     fn get(&self, url: &str, limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
         let asset = url.starts_with(&format!("https://github.com/{REPO}/releases/download/"));
@@ -109,10 +130,7 @@ impl Fetch for Http {
                         .ok_or(REDIRECT)?;
                     next = cdn(location)?;
                 }
-                403 | 429 => {
-                    return Err("GitHub request limited / GitHub 暂时限制请求，请稍后再试".into());
-                }
-                code => return Err(format!("Update HTTP {code} / 更新服务返回 {code}")),
+                code => return Err(failure(code, reply.headers())),
             }
         }
         Err(REDIRECT.into())
@@ -122,6 +140,20 @@ impl Fetch for Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_and_throttled_requests_have_distinct_diagnostics() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(failure(403, &headers).contains("Access denied"));
+        assert!(failure(404, &headers).contains("asset unavailable"));
+        assert!(failure(429, &headers).contains("Rate limited"));
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        assert!(failure(403, &headers).contains("Rate limited"));
+        headers.remove("x-ratelimit-remaining");
+        headers.insert("retry-after", "30".parse().unwrap());
+        assert!(failure(403, &headers).contains("Rate limited"));
+        assert!(failure(503, &headers).contains("HTTP 503"));
+    }
     #[test]
     fn only_official_release_cdns_and_bounded_bodies() {
         assert!(cdn("https://release-assets.githubusercontent.com/a?temporary=1").is_ok());
