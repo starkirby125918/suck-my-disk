@@ -20,13 +20,13 @@ fn absent(path: &Path) -> Result<(), String> {
 
 // Linux holds the parent open and addresses that exact directory. Windows
 // denies delete sharing on the ancestor chain during publication.
-struct Parent {
-    path: PathBuf,
+pub(super) struct Parent {
+    pub(super) path: PathBuf,
     _handles: Vec<File>,
 }
 
 impl Parent {
-    fn open(path: &Path) -> Result<Self, String> {
+    pub(super) fn open(path: &Path) -> Result<Self, String> {
         if !path.is_absolute() || path.parent().is_none() {
             return Err("Expected a private staging parent".into());
         }

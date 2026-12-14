@@ -1,7 +1,8 @@
-//! Offline, signed release verification. A release directory contains
+//! The offline verifier is independent of the opt-in signed online updater.
+//! A local release directory contains
 //! release.json, release.json.sig (hex Ed25519 over the exact JSON bytes),
 //! SHA256SUMS and the selected archive. Only a separately trusted public key
-//! can authorize a release. These functions never download, launch or install.
+//! can authorize a release. Offline staging never executes downloaded files.
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -12,8 +13,21 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 mod archive;
+mod feed;
+mod online;
+#[cfg(target_os = "linux")]
+mod portable;
 mod preflight;
+mod recovery;
 mod stage;
+mod transport;
+#[cfg(windows)]
+mod windows;
+pub use feed::Channel;
+pub use online::{
+    Installed, Offer, Ready, configured, discover, download, from_directory, install,
+    settings_directory, stage_portable,
+};
 pub use preflight::{Preflight, preflight};
 pub use stage::{StagedUpdate, rollback, stage, stage_checked};
 

@@ -6,7 +6,7 @@ use flate2::{Compression, write::GzEncoder};
 use std::io::{Cursor, Write};
 use tempfile::TempDir;
 
-fn random_key() -> SigningKey {
+pub(super) fn random_key() -> SigningKey {
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).unwrap();
     let key = SigningKey::from_bytes(&seed);
@@ -45,7 +45,7 @@ fn elf() -> Vec<u8> {
     data
 }
 
-fn zip_files(names: &[&str]) -> Vec<u8> {
+pub(super) fn zip_files(names: &[&str]) -> Vec<u8> {
     zip_data(names, pe)
 }
 
@@ -60,7 +60,7 @@ fn zip_data(names: &[&str], data: impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-fn tar_files(names: &[&str], link: bool) -> Vec<u8> {
+pub(super) fn tar_files(names: &[&str], link: bool) -> Vec<u8> {
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     for name in names {
         let mut hdr = tar::Header::new_gnu();

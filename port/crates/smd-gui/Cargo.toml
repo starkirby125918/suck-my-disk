@@ -25,5 +25,6 @@ smd-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 notify = "8"
+tempfile = "3"
 tauri = { version = "2", features = ["custom-protocol", "tray-icon"] }
 tauri-plugin-dialog = "2"

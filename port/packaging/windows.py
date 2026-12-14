@@ -251,6 +251,9 @@ def verify(data, component, version, exe, license_text, helper=None):
         require(other.encode("utf-16le") not in section, "Mixed component targets")
     for token in [version, digest(exe), digest(license_text)]:
         require(token.encode("utf-16le") in entries[0], f"Missing package metadata: {token}")
+    if tuple(map(int, version.split("-")[0].split("."))) >= (0, 5, 0):
+        for token in ("/S /SMDUPDATE=", "IsUserAnAdmin"):
+            require(token.encode("utf-16le") in entries[0], "Missing guarded update mode")
     require((WEBVIEW.encode("utf-16le") in entries[0]) == (component == "gui"),
             "WebView2 detection must be GUI-only")
     if component == "cli":

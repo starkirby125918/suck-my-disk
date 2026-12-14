@@ -17,7 +17,7 @@ pub fn preflight(release: &Path, draft: Option<&Path>) -> Result<Preflight, Stri
 
 // Catch common packaging mistakes such as relabelling a beta as its stable
 // version. A version string is only a build hint, never authenticity evidence.
-fn version_marker(bytes: &[u8], version: &str) -> bool {
+pub(super) fn version_marker(bytes: &[u8], version: &str) -> bool {
     bytes.windows(version.len()).enumerate().any(|(i, word)| {
         word == version.as_bytes()
             && !bytes

@@ -110,7 +110,7 @@ def run(prefix, current, previous):
         for name, digest in data["SHA256"].items():
             target = shortcut(component) if name == "Shortcut" else directory / name
             require(sha(target) == digest, f"Unexpected contents of {target.name}")
-        has_alias = component == "cli" and version == current["cli"][1]
+        has_alias = component == "cli" and tuple(map(int, version.split("-")[0].split("."))) >= (0, 4, 0)
         require(len(data["SHA256"]) == 4 + has_alias, "Incomplete manifest")
         if has_alias:
             require(sha(cli / "smd.exe") == sha(cli / "suck-my-disk.exe"),
@@ -159,6 +159,9 @@ def run(prefix, current, previous):
     # Pre-existing names must not be adopted, even if the folder is empty.
     cli = base / "CLI"
     gui = base / "GUI"
+    # An automatic update must never act as setup on a clean profile.
+    command("wine", current["cli"][0], "/S", "/SMDUPDATE=" + "0" * 64, expected=2)
+    require(not cli.exists(), "An update installed a missing component")
     cli.mkdir(parents=True)
     user_file = cli / "smd.exe"
     user_file.write_bytes(b"unrelated binary")
@@ -179,6 +182,17 @@ def run(prefix, current, previous):
     setup(first, "gui")
     inventory("gui", first["gui"][1])
     print("PASS clean install, /D, unrelated target, isolated WebView2 checks and coexistence", flush=True)
+
+    before = contents()
+    for component in ("cli", "gui"):
+        digest = sha(destination(component) / ".smd-owner.ini")
+        for bad in ["", "0" * 64, digest[:-1], digest + "x", digest + " /other"]:
+            command("wine", current[component][0], "/S", "/SMDUPDATE=" + bad, expected=2)
+        # Wine's default simulated identity belongs to Administrators. It
+        # must be rejected, even with the correct prior package inventory.
+        command("wine", current[component][0], "/S", "/SMDUPDATE=" + digest, expected=5)
+    require(before == contents(), "Invalid or elevated automatic update touched user data")
+    print("PASS automatic update rejects missing, stale, malformed and elevated handoffs", flush=True)
 
     for path in (cli / "smd.exe", cli / "LICENSE.txt", cli / ".smd-owner.ini", shortcut("cli")):
         old = path.read_bytes()

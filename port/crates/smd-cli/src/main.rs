@@ -480,6 +480,9 @@ fn restore(args: &Args, root: &Path, zh: bool, out: &mut impl Write) -> Result<u
 }
 
 fn update(args: &Args, zh: bool, out: &mut impl Write) -> Result<()> {
+    if args.bundle.is_none() {
+        return online_update(args, zh, out);
+    }
     let bundle = args
         .bundle
         .as_deref()
@@ -522,6 +525,106 @@ fn update(args: &Args, zh: bool, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+fn online_update(args: &Args, zh: bool, out: &mut impl Write) -> Result<()> {
+    use smd_engine::update::{self, Channel};
+    let channel = args.channel.unwrap_or_else(Channel::current);
+    let offer = if let Some(dir) = &args.mirror {
+        Some(update::from_directory(dir, channel, false).map_err(Failure::stale)?)
+    } else {
+        update::discover(channel, false, false, &CANCEL).map_err(Failure::stale)?
+    };
+    let Some(offer) = offer else {
+        if args.json {
+            emit(
+                out,
+                &serde_json::json!({"available":false,"channel":channel,"version":env!("CARGO_PKG_VERSION")}),
+            )?;
+        } else {
+            writeln!(out, "{}", t(zh, "未发现更高版本", "No newer release found"))?;
+        }
+        return Ok(());
+    };
+    if let Some(dest) = &args.stage {
+        let path = update::stage_portable(&offer, dest, &CANCEL).map_err(Failure::stale)?;
+        if args.json {
+            emit(
+                out,
+                &serde_json::json!({"version":offer.version,"directory":path,"installed":false}),
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{} {}  {}",
+                t(
+                    zh,
+                    "已验签并解包，未安装",
+                    "Verified and staged without installing"
+                ),
+                offer.version,
+                escaped(&path.to_string_lossy())
+            )?;
+        }
+    } else if args.install {
+        let ready = update::download(&offer, &CANCEL).map_err(Failure::stale)?;
+        let result = update::install(&ready, &CANCEL).map_err(Failure::stale)?;
+        if args.json {
+            emit(out, &result)?;
+        } else {
+            let state = if result.pending {
+                t(
+                    zh,
+                    "已交给安装器，请稍后核对版本",
+                    "Installer requested. Verify the version after it finishes",
+                )
+            } else {
+                t(zh, "已安装，下次启动生效", "Installed for the next launch")
+            };
+            writeln!(out, "{state}  {}", result.version)?;
+            if let Some(backup) = result.backup {
+                writeln!(
+                    out,
+                    "{}  {}",
+                    t(zh, "状态备份", "State backup"),
+                    escaped(&backup.to_string_lossy())
+                )?;
+            }
+        }
+    } else if args.json {
+        emit(out, &serde_json::json!({"available":true,"release":offer}))?;
+    } else {
+        writeln!(
+            out,
+            "{} {}  {} B  {}",
+            t(zh, "可更新至", "Update available"),
+            offer.version,
+            offer.bytes,
+            offer.method
+        )?;
+        for line in offer.notes.lines() {
+            writeln!(out, "  {}", escaped(line))?;
+        }
+        let hint = match offer.method.as_str() {
+            "apt" => t(
+                zh,
+                "请通过已配置的受信 APT 软件源升级 smd-cli",
+                "Use your configured trusted APT repository to upgrade smd-cli",
+            ),
+            "windows-portable" => t(
+                zh,
+                "请追加 --stage <新目录> 解包",
+                "Append --stage <new-directory> to extract the portable update",
+            ),
+            _ => t(
+                zh,
+                "确认安装请追加 --install --yes",
+                "Append --install --yes to install",
+            ),
+        };
+        writeln!(out, "{hint}")?;
+    }
+    Ok(())
+}
+
 fn run(zh: bool) -> Result<u8> {
     let help = t(zh, args::HELP_ZH, args::HELP);
     let args = Args::parse(env::args_os().skip(1)).ok_or_else(|| {
@@ -534,7 +637,6 @@ fn run(zh: bool) -> Result<u8> {
     match args.cmd.as_str() {
         "--version" | "-V" => writeln!(out, "smd {}", env!("CARGO_PKG_VERSION"))?,
         "--help" | "-h" | "help" => writeln!(out, "{help}")?,
-        "update" => update(&args, zh, &mut out)?,
         "volumes" => {
             let volumes = smd_platform::volumes();
             if args.json {
@@ -558,6 +660,10 @@ fn run(zh: bool) -> Result<u8> {
                 }
             })
             .map_err(|e| e.to_string())?;
+            if args.cmd == "update" {
+                update(&args, zh, &mut out)?;
+                return Ok(0);
+            }
             if args.cmd == "scan" {
                 return scan(&args, zh, &mut out);
             }

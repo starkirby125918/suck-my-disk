@@ -88,6 +88,8 @@ Var ManifestHash
 Var PreviousVersion
 Var PreviousHash
 Var ParentDir
+Var UpdateFrom
+Var WaitAttempts
 !ifdef GUI
     Var Registered
 !else
@@ -227,6 +229,8 @@ Function ${Prefix}CheckInstalled
     StrCmp $Fingerprint "" bad
     ReadRegStr $PreviousHash HKCU "${REGKEY}" "ManifestSHA256"
     StrCmp $Fingerprint $PreviousHash 0 bad
+    StrCmp $UpdateFrom "" +2
+    StrCmp $PreviousHash $UpdateFrom 0 bad
     ReadINIStr $0 "$INSTDIR\${CLAIM}" "Package" "Owner"
     StrCmp $0 "${ID}" 0 bad
     ReadINIStr $PreviousVersion "$INSTDIR\${CLAIM}" "Package" "Version"
@@ -420,6 +424,54 @@ FunctionEnd
     ${EndIf}
 !macroend
 
+; Updates must stay in the original per-user profile. The caller has checked
+; Explorer's SID, session and integrity. Reject unintended elevation here too.
+; Accept just one fixed command grammar, never a destination from the updater.
+Function UpdateMode
+    StrCpy $UpdateFrom ""
+    ${GetParameters} $0
+    System::Call 'shlwapi::StrStrIW(w r0,w "/SMDUPDATE") p.r1'
+    StrCmp $1 0 done
+    IfSilent 0 invalid
+    StrCpy $1 "$0" 14
+    StrCmpS $1 "/S /SMDUPDATE=" 0 invalid
+    StrCpy $UpdateFrom "$0" "" 14
+    StrLen $1 "$UpdateFrom"
+    StrCmp $1 64 0 invalid
+    ; The installer mutex is held during the bounded wait, so two automatic
+    ; updates cannot race. The caller may still be shutting down. Revalidate
+    ; the complete inventory after it is gone.
+    ReadRegStr $1 HKCU "${REGKEY}" "ManifestSHA256"
+    StrCmp $1 $UpdateFrom 0 invalid
+    IfFileExists "$INSTDIR\${IMAGE}" 0 invalid
+    System::Call 'shell32::IsUserAnAdmin() i.r1'
+    StrCmp $1 0 0 elevated
+    StrCpy $WaitAttempts 300
+    waiting:
+        System::Call 'kernel32::CreateFileW(w "$INSTDIR\${IMAGE}",i 0xc0000000,i 0,p 0,i 3,i 0x00200000,p 0) p.r0'
+        ${If} $0 != -1
+            System::Call 'kernel32::CloseHandle(p r0)'
+            !ifndef GUI
+                System::Call 'kernel32::CreateFileW(w "$INSTDIR\${ALIAS}",i 0xc0000000,i 0,p 0,i 3,i 0x00200000,p 0) p.r0'
+                StrCmp $0 -1 retry
+                System::Call 'kernel32::CloseHandle(p r0)'
+            !endif
+            Goto done
+        ${EndIf}
+    !ifndef GUI
+        retry:
+    !endif
+        Sleep 100
+        IntOp $WaitAttempts $WaitAttempts - 1
+        StrCmp $WaitAttempts 0 0 waiting
+        !insertmacro Fail Busy 32
+    elevated:
+        !insertmacro Fail Unsafe 5
+    invalid:
+        !insertmacro Fail Unsafe 2
+    done:
+FunctionEnd
+
 Function .onInit
     !insertmacro MUI_LANGDLL_DISPLAY
     ${IfNot} ${IsNativeAMD64}
@@ -430,6 +482,7 @@ Function .onInit
     !endif
     !insertmacro InitPaths ""
     !insertmacro SingleInstance
+    Call UpdateMode
     !ifdef GUI
         ; 32-bit registry view maps HKLM\Software to WOW6432Node on x64 Windows.
         SetRegView 32
@@ -485,6 +538,7 @@ Section "Install"
     StrCpy $Upgrade 0
     StrCpy $NewLink 0
     IfFileExists "$INSTDIR\." existing
+    StrCmp $UpdateFrom "" 0 conflict
     IfFileExists "$MenuLink" conflict
     ; An unrelated registration must never be overwritten or removed.
     System::Call 'advapi32::RegOpenKeyExW(p 0x80000001,w "${REGKEY}",i 0,i 0x20119,*p .r0) i.r1'
@@ -523,6 +577,9 @@ Section "Install"
         ${If} $1 == 1
             !insertmacro Fail Older 1638
         ${EndIf}
+        ; Normal interactive setup still permits repairing the same version.
+        StrCmp $UpdateFrom "" +2
+        StrCmp $1 2 0 conflict
         StrCpy $Upgrade 1
         Goto ready
     conflict:
