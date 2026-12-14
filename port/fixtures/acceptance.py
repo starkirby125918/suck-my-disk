@@ -70,9 +70,31 @@ class Scenarios(unittest.TestCase):
         self.call("things", code=1)
         self.assertEqual(self.sql("PRAGMA user_version")[0][0], 456)
 
+    def test_state_files_with_another_name_cannot_be_written(self):
+        self.sample()
+        self.call("things")
+        db = self.state / "smd.sqlite"
+        alias = self.base / "alias"
+        os.link(db, alias)
+        saved = hashlib.sha256(alias.read_bytes()).digest()
+        self.call("things", "--rescan", code=1)
+        self.assertEqual(hashlib.sha256(alias.read_bytes()).digest(), saved)
+
+    @unittest.skipUnless(LINUX, "unprivileged symlink fixture")
+    def test_redirected_state_does_not_create_children_in_another_folder(self):
+        other = self.base / "other"
+        other.mkdir()
+        self.state.symlink_to(other, target_is_directory=True)
+        self.env["SMD_HOME"] = str(self.state / "new" / "child")
+        self.call("things", code=1)
+        self.assertEqual(list(other.iterdir()), [])
+
     def test_legacy_journal_survives_additive_upgrade(self):
         self.sample()
         self.call("things")
+        old_history = self.call("history")
+        self.sql("UPDATE history SET data=?", (json.dumps(old_history[0]),))
+        self.sql("DROP TABLE scan_parts")
         scope = self.sql("SELECT scope FROM snapshots")[0][0]
         old = dict(ts="2026-12-12T00:00:00Z", itemId="old-id", label="legacy", action="trash",
                    status="done", message="old data", path=None, restore=None, freeBefore=1, freeAfter=1)
@@ -81,9 +103,49 @@ class Scenarios(unittest.TestCase):
         self.sql("DROP TABLE recoveries")
         self.sql("PRAGMA user_version=1")
         self.assertEqual(self.call("journal"), [old])
-        self.assertEqual(self.sql("PRAGMA user_version"), [(2,)])
+        self.assertEqual(self.sql("PRAGMA user_version"), [(3,)])
         self.assertEqual(self.sql("PRAGMA integrity_check"), [("ok",)])
-        self.assertEqual(len(self.call("history")), 1)
+        self.assertEqual(self.call("history"), old_history)
+
+    def test_v2_upgrade_keeps_receipts_history_and_recent_roots(self):
+        app = self.sample()
+        self.call("things")
+        scope = self.sql("SELECT scope FROM snapshots")[0][0]
+        prior = self.call("history")
+        self.sql("UPDATE history SET data=?", (json.dumps(prior[0]),))
+        self.sql("INSERT INTO recoveries VALUES('old',?,1,'{}',1)", (scope,))
+        self.sql("INSERT INTO recent VALUES(1,?,?)", (str(self.root), scope))
+        self.sql("DROP TABLE scan_parts")
+        self.sql("UPDATE snapshots SET data=zeroblob(1000000)")
+        self.sql("PRAGMA user_version=2")
+        self.assertEqual(self.call("history"), prior)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(3,)])
+        self.assertEqual(self.sql("SELECT id,scope,restored FROM recoveries"), [("old", scope, 1)])
+        self.assertEqual(self.sql("SELECT path,scope FROM recent"), [(str(self.root), scope)])
+        self.assertEqual(len(self.call("apps")), 1)
+        self.assertLess(self.sql("SELECT length(data) FROM snapshots")[0][0], 16384)
+        self.assertTrue(app.exists())
+
+    def test_missing_part_blocks_confirmation_and_rescan_repairs_cache(self):
+        app = self.sample()
+        plan = self.plan(app)
+        self.assertTrue(self.sql("SELECT 1 FROM scan_parts WHERE slot=''"))
+        self.sql("DELETE FROM scan_parts WHERE slot=''")
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        self.assertTrue(app.exists())
+        self.assertEqual(len(self.call("apps")), 1)
+        self.assertTrue(self.sql("SELECT 1 FROM scan_parts WHERE slot=''"))
+        self.assertEqual(self.sql("PRAGMA integrity_check"), [("ok",)])
+
+    def test_conflicting_parts_schema_cannot_be_used_to_authorize_cleanup(self):
+        app = self.sample()
+        plan = self.plan(app)
+        self.sql("DROP TABLE scan_parts")
+        self.sql("CREATE TABLE scan_parts(scope TEXT)")
+        self.sql("PRAGMA user_version=2")
+        self.call("reclaim", "--yes", "--plan", plan, code=4)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(2,)])
+        self.assertTrue(app.exists())
 
     def test_recovery_never_accepts_a_raw_path_or_missing_or_unconfirmed_ids(self):
         target = self.sample()

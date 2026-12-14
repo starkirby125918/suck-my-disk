@@ -47,7 +47,12 @@ $cli = Join-Path $work 'smd.exe'
 $leaf = "fixture-$id.AppImage"
 $target = Join-Path $root $leaf
 $sentinel = Join-Path $root 'untouched.bin'
-$env:SMD_HOME = Join-Path $work 'smd-port'
+# The guest may be elevated. Elevated builds refuse SMD_HOME overrides.
+# A fresh guest has its own disposable profile and no application state.
+if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'smd-port')) {
+    throw 'Use a fresh Windows Sandbox with an empty SuckMyDisk profile'
+}
+$env:SMD_HOME = $null
 $env:SMD_LANG = 'en'
 New-Item -ItemType Directory -Path $work | Out-Null
 New-Item -ItemType Directory -Path $root | Out-Null

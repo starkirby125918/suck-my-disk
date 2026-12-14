@@ -33,6 +33,8 @@ struct Space {
 }
 
 pub use native::volumes;
+#[cfg(windows)]
+pub use native::{elevated, verify_state_file};
 
 /// Free space available to this user on the selected directory's volume.
 pub fn volume_free(path: &Path) -> io::Result<u64> {

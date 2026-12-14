@@ -104,7 +104,7 @@ fn repo(path: &Path) -> Result<Option<&Path>, ()> {
 /// Git for Windows can be installed on a non-system volume. Use the
 /// installer's registered directory, never search the scanned tree or cwd.
 #[cfg(windows)]
-fn installed_git() -> Option<PathBuf> {
+fn installed_git(machine_only: bool) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
@@ -115,6 +115,9 @@ fn installed_git() -> Option<PathBuf> {
         .collect();
     let value: Vec<u16> = "InstallPath".encode_utf16().chain([0]).collect();
     for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        if machine_only && hive == HKEY_CURRENT_USER {
+            continue;
+        }
         let mut data = [0u16; 2048];
         let mut bytes = size_of_val(&data) as u32;
         // SAFETY: both names are terminated. Capacity is measured in bytes.
@@ -144,17 +147,24 @@ fn installed_git() -> Option<PathBuf> {
 
 fn git(root: &Path) -> Option<Command> {
     #[cfg(windows)]
-    let exe = ["ProgramFiles", "LOCALAPPDATA"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .flat_map(|d| {
-            [
-                PathBuf::from(&d).join("Git/cmd/git.exe"),
-                PathBuf::from(d).join("Programs/Git/cmd/git.exe"),
-            ]
-        })
-        .find(|p| p.is_file())
-        .or_else(installed_git)?;
+    let exe = if smd_platform::elevated().ok()? {
+        // Never elevate a user-selected binary from the environment or HKCU.
+        let path = installed_git(true)?;
+        smd_platform::fingerprint(&path).ok()?;
+        path
+    } else {
+        ["ProgramFiles", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|d| {
+                [
+                    PathBuf::from(&d).join("Git/cmd/git.exe"),
+                    PathBuf::from(d).join("Programs/Git/cmd/git.exe"),
+                ]
+            })
+            .find(|p| p.is_file())
+            .or_else(|| installed_git(false))?
+    };
     #[cfg(target_os = "linux")]
     let exe = PathBuf::from("/usr/bin/git");
     if exe.starts_with(root) {
@@ -167,7 +177,11 @@ fn git(root: &Path) -> Option<Command> {
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
             cmd.env_remove(key);
         }
     }

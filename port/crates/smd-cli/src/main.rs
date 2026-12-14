@@ -212,7 +212,7 @@ fn scan(args: &Args, zh: bool, out: &mut impl Write) -> Result<u8> {
     let mut errors = 0;
     for path in roots {
         let index = smd_platform::index(&path, args.threads.unwrap_or(0), &CANCEL)?;
-        smd_engine::save_scan(&index)?;
+        smd_engine::save_scan_with_cancel(&index, &CANCEL)?;
         errors += index.summary.errors;
         if !args.json {
             if multiple {
@@ -254,7 +254,7 @@ fn top(args: &Args, root: &Path, options: &Options, out: &mut impl Write) -> Res
         Some(tree) => tree,
         None => {
             let tree = smd_platform::index(root, options.threads, &CANCEL)?;
-            smd_engine::save_scan(&tree)?;
+            smd_engine::save_scan_with_cancel(&tree, &CANCEL)?;
             tree
         }
     };

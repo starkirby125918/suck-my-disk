@@ -13,4 +13,7 @@ pub use recovery::{preview_restore, preview_restore_with_cancel, restore, restor
 pub use store::{
     clear_recent_roots, inspect_with_progress, recent_roots, remember_root, verify_recent_root,
 };
-pub use store::{history, inspect, journal, load, load_scan, refresh, save_scan};
+pub use store::{
+    history, inspect, inspect_for_display, journal, load, load_scan, refresh, refresh_for_display,
+    save_scan, save_scan_with_cancel,
+};

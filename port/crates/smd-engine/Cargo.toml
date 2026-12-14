@@ -25,6 +25,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 getrandom = "0.4"
+rusqlite = { version = "0.44", features = ["limits"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem","Win32_System_Registry"] }

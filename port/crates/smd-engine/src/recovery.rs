@@ -236,8 +236,7 @@ pub fn restore_with_cancel(
         params![plan_id, scope],
     )
     .map_err(msg)?;
-    tx.execute("DELETE FROM snapshots WHERE scope=?1", [&scope])
-        .map_err(msg)?;
+    store::invalidate(&tx, &scope)?;
     tx.execute(
         "INSERT INTO journal(scope,data) VALUES(?1,?2)",
         params![scope, serde_json::to_string(&out).map_err(msg)?],

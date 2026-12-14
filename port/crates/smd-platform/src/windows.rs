@@ -23,6 +23,49 @@ use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABL
 mod trash;
 pub(super) use trash::{open_apps, open_trash, recycle, restore};
 
+/// Query the current process token. Failure never implies ordinary privileges.
+pub fn elevated() -> io::Result<bool> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: GetCurrentProcess is borrowed. Only a successful call owns a token.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the fresh token handle is released exactly once.
+    let token = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut info = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    // SAFETY: info has the exact size and alignment required by TokenElevation.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+            &mut size,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.TokenIsElevated != 0)
+}
+
+/// SQLite must never write into a second name for an unrelated file.
+pub fn verify_state_file(path: &Path) -> io::Result<()> {
+    let file = open(&local_path(path)?)?;
+    let (flags, _) = attributes_and_mtime(&file)?;
+    if excluded(flags) || flags & FILE_ATTRIBUTE_DIRECTORY != 0 || sizes(&file)?.NumberOfLinks != 1
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 pub(super) struct Volume {
     serial: u64,
     root: PathBuf,

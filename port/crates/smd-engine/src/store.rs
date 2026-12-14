@@ -30,6 +30,10 @@ pub(crate) fn digest(bytes: impl AsRef<[u8]>) -> String {
 
 pub(crate) fn state() -> Result<PathBuf, String> {
     let dir = if let Some(v) = std::env::var_os("SMD_HOME") {
+        #[cfg(windows)]
+        if smd_platform::elevated().map_err(msg)? {
+            return Err("Unset SMD_HOME before running as administrator / 管理员模式请先取消 SMD_HOME 自定义路径".into());
+        }
         let p = PathBuf::from(v);
         if !p.is_absolute() {
             return Err("SMD_HOME must be absolute / 需要绝对路径".into());
@@ -48,16 +52,25 @@ pub(crate) fn state() -> Result<PathBuf, String> {
     {
         return Err("Unsafe state directory / 状态目录不安全".into());
     }
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
+    #[cfg(windows)]
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
-    builder.create(&dir).map_err(msg)?;
-    for p in dir.ancestors() {
-        let m = fs::symlink_metadata(p).map_err(msg)?;
+        builder
+    };
+    // Never create a missing child below an already redirected ancestor.
+    for p in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let m = match fs::symlink_metadata(p) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match builder.create(p) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(msg(e)),
+                _ => fs::symlink_metadata(p).map_err(msg)?,
+            },
+            Err(e) => return Err(msg(e)),
+        };
         if !m.is_dir() || redirected(&m) {
             return Err("Unsafe state path / 状态目录含重定向".into());
         }
@@ -123,11 +136,16 @@ const RECOVERY: &[(&str, &str)] = &[
     ),
 ];
 
+const PARTS: &[(&str, &str)] = &[(
+    "scan_parts",
+    "CREATE TABLE scan_parts(scope TEXT NOT NULL, slot TEXT NOT NULL, part INTEGER NOT NULL CHECK(part>=0), data BLOB NOT NULL, PRIMARY KEY(scope,slot,part))",
+)];
+
 fn version(conn: &Connection) -> Result<i64, String> {
     let v = conn
         .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .map_err(msg)?;
-    if !(0..=2).contains(&v) {
+    if !(0..=3).contains(&v) {
         return Err("Unsupported state version / 数据库版本不兼容".into());
     }
     Ok(v)
@@ -144,7 +162,7 @@ fn verify_schema(conn: &Connection) -> Result<(), String> {
     let mut schema = conn
         .prepare("SELECT sql FROM sqlite_schema WHERE name=?1 AND type IN ('table','index')")
         .map_err(msg)?;
-    for (name, ddl) in INITIAL.iter().chain(RECOVERY) {
+    for (name, ddl) in INITIAL.iter().chain(RECOVERY).chain(PARTS) {
         let actual: String = schema.query_row([name], |row| row.get(0)).map_err(msg)?;
         if normalize(&actual) != normalize(ddl) {
             return Err(format!(
@@ -179,7 +197,12 @@ fn migrate(conn: &mut Connection) -> Result<(), String> {
         for (_, ddl) in RECOVERY {
             tx.execute(ddl, []).map_err(msg)?;
         }
-        tx.execute_batch("PRAGMA user_version=2").map_err(msg)?;
+    }
+    if v < 3 {
+        for (_, ddl) in PARTS {
+            tx.execute(ddl, []).map_err(msg)?;
+        }
+        tx.execute_batch("PRAGMA user_version=3").map_err(msg)?;
     }
     verify_schema(&tx)?;
     tx.commit().map_err(msg)
@@ -190,17 +213,23 @@ pub(crate) fn db() -> Result<Connection, String> {
     let file = dir.join("smd.sqlite");
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let p = dir.join(format!("smd.sqlite{suffix}"));
-        if let Ok(m) = fs::symlink_metadata(p) {
-            if !m.is_file() || redirected(&m) {
-                return Err("Unsafe database / 数据库路径不安全".into());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if m.nlink() != 1 {
-                    return Err("Shared state file / 状态文件存在硬链接".into());
+        match fs::symlink_metadata(&p) {
+            Ok(m) => {
+                if !m.is_file() || redirected(&m) {
+                    return Err("Unsafe database / 数据库路径不安全".into());
+                }
+                #[cfg(windows)]
+                smd_platform::verify_state_file(&p).map_err(msg)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if m.nlink() != 1 {
+                        return Err("Shared state file / 状态文件存在硬链接".into());
+                    }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(msg(e)),
         }
     }
     #[cfg(unix)]
@@ -231,7 +260,7 @@ pub(crate) fn db() -> Result<Connection, String> {
     let existing = version(&conn)?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
         .map_err(msg)?;
-    if existing < 2 {
+    if existing < 3 {
         migrate(&mut conn)?;
     } else {
         verify_schema(&conn)?;
@@ -277,82 +306,28 @@ pub(crate) fn scope(root: &Path) -> Result<String, String> {
     Ok(digest(k))
 }
 
-#[cfg(windows)]
-type RawPath = Vec<u16>;
-#[cfg(unix)]
-type RawPath = Vec<u8>;
-fn encode(p: &Path) -> RawPath {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        p.as_os_str().encode_wide().collect()
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        p.as_os_str().as_bytes().to_vec()
-    }
+mod parts;
+mod snapshot;
+pub(crate) use snapshot::matches_generation;
+
+pub(crate) fn invalidate(tx: &rusqlite::Transaction<'_>, key: &str) -> Result<(), String> {
+    parts::remove(tx, key, "")?;
+    tx.execute("DELETE FROM snapshots WHERE scope=?1", [key])
+        .map_err(msg)?;
+    Ok(())
 }
-fn decode(p: RawPath) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStringExt;
-        std::ffi::OsString::from_wide(&p).into()
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        std::ffi::OsString::from_vec(p).into()
-    }
-}
-#[derive(Serialize, Deserialize)]
-struct StoredNode(RawPath, bool, u64, u64, i64, u128, u64, bool);
-#[derive(Serialize, Deserialize)]
-struct Cache {
-    version: String,
-    summary: Summary,
-    entries: Vec<StoredNode>,
-    total: u64,
-    free: u64,
-    volume: String,
-    report: Option<(Report, Options, String)>,
-}
-fn put(index: &Index, report: Option<(&Report, Options, &str)>, key: &str) -> Result<(), String> {
-    let entries = index
-        .entries
-        .iter()
-        .map(|n| {
-            StoredNode(
-                encode(n.path.strip_prefix(&index.root).expect("native child")),
-                n.is_dir,
-                n.bytes,
-                n.logical,
-                n.modified,
-                n.id,
-                n.links,
-                n.incomplete,
-            )
-        })
-        .collect();
-    let snapshot = Cache {
-        version: env!("CARGO_PKG_VERSION").into(),
-        summary: index.summary,
-        entries,
-        total: index.volume_total,
-        free: index.volume_free,
-        volume: index.volume_id.clone(),
-        report: report.map(|(r, o, g)| (r.clone(), o, g.into())),
-    };
-    let data = serde_json::to_vec(&snapshot).map_err(msg)?;
+
+fn put(
+    index: &Index,
+    report: Option<(&Report, Options, &str)>,
+    key: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     let mut conn = db()?;
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(msg)?;
-    tx.execute(
-        "INSERT OR REPLACE INTO snapshots VALUES(?1,?2,?3,?4)",
-        params![key, now(), digest(&data), data],
-    )
-    .map_err(msg)?;
+    snapshot::save(&tx, key, index, report, cancel)?;
     tx.execute("DELETE FROM plans WHERE expires<=?1", [now()])
         .map_err(msg)?;
     if let Some((r, _, _)) = report
@@ -376,83 +351,37 @@ fn put(index: &Index, report: Option<(&Report, Options, &str)>, key: &str) -> Re
                 bytes: t.bytes,
             });
         }
+        let payload = parts::store(&tx, key, &h.day, cancel, |out| {
+            serde_json::to_writer(out, &h)?;
+            Ok(())
+        })?;
         tx.execute(
             "INSERT OR REPLACE INTO history VALUES(?1,?2,?3)",
-            params![key, h.day, serde_json::to_string(&h).map_err(msg)?],
+            params![
+                key,
+                h.day,
+                format!("parts:{}", serde_json::to_string(&payload).map_err(msg)?)
+            ],
         )
         .map_err(msg)?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled / 已取消".into());
     }
     tx.commit().map_err(msg)
 }
 
 pub fn save_scan(index: &Index) -> Result<(), String> {
+    save_scan_with_cancel(index, &AtomicBool::new(false))
+}
+
+pub fn save_scan_with_cancel(index: &Index, cancel: &AtomicBool) -> Result<(), String> {
     let _lock = lock(&index.volume_id)?;
-    put(index, None, &scope(&index.root)?)
+    put(index, None, &scope(&index.root)?, cancel)
 }
 
 type Stored = (Index, Option<(Report, Options, String)>);
-fn cached(root: &Path) -> Result<Option<Stored>, String> {
-    let key = scope(root)?;
-    let root = std::path::absolute(root).map_err(msg)?;
-    let row: Option<(i64, String, Vec<u8>)> = db()?
-        .query_row(
-            "SELECT stamp,checksum,data FROM snapshots WHERE scope=?1",
-            [key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(msg)?;
-    let Some((stamp, hash, data)) = row else {
-        return Ok(None);
-    };
-    if !(0..3600).contains(&now().saturating_sub(stamp)) || digest(&data) != hash {
-        return Ok(None);
-    }
-    let Ok(cache) = serde_json::from_slice::<Cache>(&data) else {
-        return Ok(None);
-    };
-    if cache.version != env!("CARGO_PKG_VERSION")
-        || cache.volume != smd_platform::fingerprint(&root).map_err(msg)?.0
-    {
-        return Ok(None);
-    }
-    let mut entries = Vec::<Node>::with_capacity(cache.entries.len());
-    for StoredNode(raw, is_dir, bytes, logical, modified, id, links, incomplete) in cache.entries {
-        let rel = decode(raw);
-        if rel.as_os_str().is_empty()
-            || rel
-                .components()
-                .any(|p| !matches!(p, std::path::Component::Normal(_)))
-        {
-            return Ok(None);
-        }
-        let path = root.join(rel);
-        if entries.last().is_some_and(|n| n.path >= path) {
-            return Ok(None);
-        }
-        entries.push(Node {
-            path,
-            is_dir,
-            bytes,
-            logical,
-            modified,
-            id,
-            links,
-            incomplete,
-        });
-    }
-    Ok(Some((
-        Index {
-            root,
-            summary: cache.summary,
-            entries,
-            volume_total: cache.total,
-            volume_free: cache.free,
-            volume_id: cache.volume,
-        },
-        cache.report,
-    )))
-}
+use snapshot::cached;
 pub fn load_scan(root: &Path) -> Result<Option<Index>, String> {
     Ok(cached(root)?.map(|(i, _)| i))
 }
@@ -509,6 +438,18 @@ pub fn refresh(
     dirty: &[PathBuf],
     cancel: &AtomicBool,
 ) -> Result<Snapshot, String> {
+    let (scan, fault) = refresh_for_display(previous, dirty, cancel)?;
+    if let Some(e) = fault {
+        return Err(e);
+    }
+    Ok(scan)
+}
+
+pub fn refresh_for_display(
+    previous: &Snapshot,
+    dirty: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<(Snapshot, Option<String>), String> {
     let root = &previous.index.root;
     let (volume, _) = smd_platform::fingerprint(root).map_err(msg)?;
     let _lock = lock(&volume)?;
@@ -516,7 +457,9 @@ pub fn refresh(
     let options = &previous.options;
     let up_to_date = volume == previous.index.volume_id
         && !dirty.is_empty()
-        && load(root, options)?.is_some_and(|s| s.generation == previous.generation);
+        // Unavailable state cannot prove a patch is valid. Rebuild in full,
+        // and let publish report a read-only result if storage is still down.
+        && matches_generation(root, options, &previous.generation).unwrap_or(false);
     let scan = if up_to_date {
         let tree = smd_platform::refresh::patch(&previous.index, dirty, options.threads, cancel)
             .map_err(msg)?;
@@ -527,12 +470,7 @@ pub fn refresh(
     if key != scope(root)? || scan.index.volume_id != volume {
         return Err("Root changed / 扫描根已变化".into());
     }
-    put(
-        &scan.index,
-        Some((&scan.report, *options, &scan.generation)),
-        &key,
-    )?;
-    Ok(scan)
+    publish(scan, &key, cancel)
 }
 pub fn inspect(root: &Path, options: &Options, cancel: &AtomicBool) -> Result<Snapshot, String> {
     inspect_with_progress(root, options, cancel, &|_| {})
@@ -544,6 +482,21 @@ pub fn inspect_with_progress(
     cancel: &AtomicBool,
     progress: &dyn Fn(&Summary),
 ) -> Result<Snapshot, String> {
+    let (scan, fault) = inspect_for_display(root, options, cancel, progress)?;
+    if let Some(e) = fault {
+        return Err(e);
+    }
+    Ok(scan)
+}
+
+/// Desktop may display an unsaved result. Its fresh generation never matches
+/// the database, so it cannot authorize a preview or other operation.
+pub fn inspect_for_display(
+    root: &Path,
+    options: &Options,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(&Summary),
+) -> Result<(Snapshot, Option<String>), String> {
     let (volume, _) = smd_platform::fingerprint(root).map_err(msg)?;
     let _lock = lock(&volume)?;
     let key = scope(root)?;
@@ -553,12 +506,26 @@ pub fn inspect_with_progress(
     if key != scope(root)? || volume != scan.index.volume_id {
         return Err("Root changed / 扫描根已变化".into());
     }
-    put(
+    publish(scan, &key, cancel)
+}
+
+fn publish(
+    scan: Snapshot,
+    key: &str,
+    cancel: &AtomicBool,
+) -> Result<(Snapshot, Option<String>), String> {
+    let fault = put(
         &scan.index,
-        Some((&scan.report, *options, &scan.generation)),
-        &key,
-    )?;
-    Ok(scan)
+        Some((&scan.report, scan.options, &scan.generation)),
+        key,
+        cancel,
+    )
+    .err()
+    .map(|e| format!("Could not save scan / 无法保存扫描结果 · {e}"));
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled / 已取消".into());
+    }
+    Ok((scan, fault))
 }
 
 fn list<T: serde::de::DeserializeOwned>(sql: &str, root: &Path) -> Result<Vec<T>, String> {
@@ -572,7 +539,32 @@ fn list<T: serde::de::DeserializeOwned>(sql: &str, root: &Path) -> Result<Vec<T>
         .collect()
 }
 pub fn history(root: &Path) -> Result<Vec<History>, String> {
-    list("SELECT data FROM history WHERE scope=?1 ORDER BY day", root)
+    let key = scope(root)?;
+    let mut conn = db()?;
+    let tx = conn.transaction().map_err(msg)?;
+    let mut stmt = tx
+        .prepare("SELECT day,data FROM history WHERE scope=?1 ORDER BY day")
+        .map_err(msg)?;
+    let rows = stmt
+        .query_map([&key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(msg)?;
+    rows.map(|r| {
+        let (day, data) = r.map_err(msg)?;
+        let Some(header) = data.strip_prefix("parts:") else {
+            // Historic JSON rows from before the additive migration.
+            return serde_json::from_str(&data).map_err(msg);
+        };
+        let payload: parts::Payload = serde_json::from_str(header).map_err(msg)?;
+        let row: History =
+            payload.load(&tx, &key, &day, |input| Ok(serde_json::from_reader(input)?))?;
+        if row.day != day {
+            return Err("Invalid history date / 历史记录日期异常".into());
+        }
+        Ok(row)
+    })
+    .collect()
 }
 pub fn journal(root: &Path) -> Result<Vec<Outcome>, String> {
     list(

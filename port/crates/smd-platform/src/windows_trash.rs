@@ -32,6 +32,123 @@ const VERIFIED: u8 = 1;
 const RECYCLED: u8 = 2;
 const FAILED: u8 = 3;
 
+// UAC may have selected a different administrator account. The desktop
+// process and our process must refer to the same interactive user's bin.
+struct DesktopMatch {
+    caller: u32,
+    shell: u32,
+    same_sid: bool,
+}
+
+fn desktop_match() -> Option<DesktopMatch> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        Security::{
+            EqualSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenSessionId,
+            TokenUser,
+        },
+        System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+        UI::WindowsAndMessaging::GetWindowThreadProcessId,
+    };
+
+    // TOKEN_USER holds a pointer into its output buffer. Keep the two
+    // pointer-aligned buffers in the caller until EqualSid has returned.
+    fn session(process: HANDLE, user: &mut [usize; 32]) -> Option<u32> {
+        let mut raw = std::ptr::null_mut();
+        let mut id = 0u32;
+        let mut len = 0;
+        // SAFETY: process is live. We own only the returned query token.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
+            return None;
+        }
+        // SAFETY: OpenProcessToken succeeded. Both output buffers are writable
+        // and aligned, and the API rejects an insufficient buffer size.
+        unsafe {
+            let token = OwnedHandle::from_raw_handle(raw);
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenSessionId,
+                (&raw mut id).cast(),
+                size_of_val(&id) as u32,
+                &mut len,
+            ) == 0
+                || GetTokenInformation(
+                    token.as_raw_handle(),
+                    TokenUser,
+                    user.as_mut_ptr().cast(),
+                    size_of_val(user) as u32,
+                    &mut len,
+                ) == 0
+            {
+                return None;
+            }
+        }
+        Some(id)
+    }
+
+    let mut caller_user = [0usize; 32];
+    let mut shell_user = [0usize; 32];
+    let mut pid = 0;
+    let mut final_pid = 0;
+    // SAFETY: the window handle is borrowed. OpenProcess returns a new handle
+    // on success. Both TokenUser calls must succeed before accessing the SIDs.
+    unsafe {
+        let window = GetShellWindow();
+        if window.0.is_null() || GetWindowThreadProcessId(window.0, &mut pid) == 0 || pid == 0 {
+            return None;
+        }
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if raw.is_null() {
+            return None;
+        }
+        let process = OwnedHandle::from_raw_handle(raw);
+        let caller = session(GetCurrentProcess(), &mut caller_user)?;
+        let shell = session(process.as_raw_handle(), &mut shell_user)?;
+        let left = (*caller_user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let right = (*shell_user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        if left.is_null()
+            || right.is_null()
+            || IsValidSid(left) == 0
+            || IsValidSid(right) == 0
+            || GetShellWindow() != window
+            || GetWindowThreadProcessId(window.0, &mut final_pid) == 0
+            || final_pid != pid
+        {
+            return None;
+        }
+        Some(DesktopMatch {
+            caller,
+            shell,
+            same_sid: EqualSid(left, right) != 0,
+        })
+    }
+}
+
+fn check_desktop(
+    elevated: Option<bool>,
+    query: impl FnOnce() -> Option<DesktopMatch>,
+) -> io::Result<()> {
+    match elevated {
+        Some(false) => Ok(()),
+        Some(true)
+            if query().is_some_and(|m| m.same_sid && m.caller != 0 && m.caller == m.shell) =>
+        {
+            Ok(())
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Cannot confirm the desktop user's Recycle Bin. Run the smd CLI as the current user without elevation. / 无法确认当前桌面用户的回收站。请以当前用户身份在普通终端运行 smd 命令行。",
+        )),
+    }
+}
+
+fn require_desktop() -> io::Result<()> {
+    check_desktop(super::elevated().ok(), desktop_match)
+}
+
 fn veto() -> ComResult<()> {
     Err(E_ABORT.into())
 }
@@ -121,6 +238,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
             .ok()
             .and_then(shell_path)
             .is_ok_and(|path| path == self.node.path)
+            && require_desktop().is_ok()
             && expected(&self.node, self.serial).unwrap_or(false);
         self.receipt.pre(flags, exact)
     }
@@ -309,6 +427,7 @@ fn perform(node: Node, serial: u64) -> ComResult<()> {
 }
 
 pub(crate) fn recycle(volume: &Volume, _parent: &Directory, node: &Node) -> io::Result<()> {
+    require_desktop()?;
     if !supported(&node.path) || !expected(node, volume.serial)? {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -343,6 +462,7 @@ pub(crate) fn restore(
 }
 
 pub(crate) fn open_trash() -> io::Result<()> {
+    require_desktop()?;
     launch(View::Trash)
 }
 pub(crate) fn open_apps() -> io::Result<()> {
@@ -405,6 +525,34 @@ fn launch(view: View) -> io::Result<()> {
 mod tests {
     use super::*;
     const RECYCLE: u32 = TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32;
+    #[test]
+    fn elevated_recycling_requires_same_sid_and_interactive_desktop_session() {
+        let ordinary = || panic!("No desktop identity lookup for ordinary sessions");
+        assert!(check_desktop(Some(false), ordinary).is_ok());
+        assert!(check_desktop(None, ordinary).is_err());
+        assert!(check_desktop(Some(true), || None).is_err());
+        for (caller, shell, same_sid, allowed) in [
+            (3, 3, true, true),
+            (3, 3, false, false),
+            (3, 4, true, false),
+            (3, 0, true, false),
+            (0, 0, true, false),
+        ] {
+            let result = check_desktop(Some(true), || {
+                Some(DesktopMatch {
+                    caller,
+                    shell,
+                    same_sid,
+                })
+            });
+            assert_eq!(result.is_ok(), allowed);
+            if let Err(error) = result {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert!(error.to_string().contains("smd CLI"));
+                assert!(error.to_string().contains("当前用户"));
+            }
+        }
+    }
     #[test]
     fn fabricated_receipt_cannot_trigger_shell_operations() {
         let fake: crate::RecycleReceipt =

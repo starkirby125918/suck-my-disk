@@ -247,7 +247,7 @@ fn recycle_totals(index: &Index, items: &[Item]) -> Result<(u64, u64), String> {
 }
 
 fn current(root: &Path, options: &Options, generation: &str) -> Result<(), String> {
-    if !crate::load(root, options)?.is_some_and(|s| s.generation == generation) {
+    if !store::matches_generation(root, options, generation)? {
         return Err(STALE.into());
     }
     Ok(())
@@ -690,8 +690,7 @@ pub fn execute(
     {
         return Err(STALE.into());
     }
-    tx.execute("DELETE FROM snapshots WHERE scope=?1", [&plan.scope])
-        .map_err(msg)?;
+    store::invalidate(&tx, &plan.scope)?;
     tx.commit().map_err(msg)?;
     let mut result = Vec::new();
     for item in &plan.preview.items {
