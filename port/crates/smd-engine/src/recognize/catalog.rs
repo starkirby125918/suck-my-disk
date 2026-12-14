@@ -255,13 +255,19 @@ pub(super) fn apps(ctx: &Context<'_>) -> Vec<Thing> {
     let mut out = Vec::new();
     let mut windows = BTreeMap::new();
     for n in &ctx.index.entries {
+        if n.is_dir {
+            continue;
+        }
+        let Some(suffix) = known_ext(&n.path, &["desktop", "appimage", "exe"]) else {
+            continue;
+        };
         let Some(parent) = n.path.parent() else {
             continue;
         };
-        if n.is_dir || !ctx.visible(&n.path) {
+        if !ctx.visible(&n.path) {
             continue;
         }
-        let (title, portable) = match ext(&n.path).as_str() {
+        let (title, portable) = match suffix {
             "desktop" if parent.ends_with("share/applications") => {
                 let Some(title) = desktop_title(ctx, n) else {
                     continue;

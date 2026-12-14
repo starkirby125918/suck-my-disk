@@ -1,4 +1,6 @@
 //! Path and source-control policy shared by recognition and execution.
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -217,4 +219,148 @@ pub fn git_ignored(path: &Path) -> bool {
             .arg(rel)
             .status()
             .is_ok_and(|s| s.success())
+}
+
+// A batch is only a fast proof that *all* paths pass. In particular a single
+// tracked descendant prevents accepting the batch. Never infer per-path
+// results by parsing Git names with case folding, quoting or prefix matching.
+fn batch_clear(root: &Path, paths: &[&Path], ignored: bool) -> Option<bool> {
+    let mut files = git(root)?;
+    files.args(["--literal-pathspecs", "ls-files", "--cached", "-z", "--"]);
+    let mut input = Vec::new();
+    for path in paths {
+        let rel = path.strip_prefix(root).ok()?;
+        let name = rel.to_str()?;
+        if name.is_empty() || (ignored && name.starts_with(':')) {
+            return None;
+        }
+        files.arg(rel);
+        #[cfg(windows)]
+        let name = name.replace('\\', "/");
+        input.extend_from_slice(name.as_bytes());
+        input.push(0);
+        // Bound both the Windows command line and the one-shot stdin write.
+        if input.len() > 2048 {
+            return None;
+        }
+    }
+    if ignored {
+        let mut child = git(root)?
+            .args(["check-ignore", "--stdin", "-z"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let written = child.stdin.take()?.write_all(&input);
+        let result = child.wait_with_output().ok()?;
+        if written.is_err() || !result.status.success() || result.stdout != input {
+            return None;
+        }
+    }
+    // Drain even very large tracked trees in constant space.
+    let mut child = files.stdout(Stdio::piped()).spawn().ok()?;
+    let bytes = io::copy(&mut child.stdout.take()?, &mut io::sink());
+    let status = child.wait().ok()?;
+    Some(status.success() && bytes.ok()? == 0)
+}
+
+/// For one recognition pass only. Execution always calls the live single-path
+/// checks. Mixed, oversized, unrepresentable and failed batches fall back to
+/// those same checks, which deny on Git errors.
+pub(crate) fn untracked<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+    ignored: bool,
+) -> HashSet<&'a Path> {
+    let mut clear = HashSet::new();
+    let mut groups = HashMap::<&Path, Vec<&Path>>::new();
+    for path in paths {
+        match repo(path) {
+            Ok(None) if !ignored => {
+                clear.insert(path);
+            }
+            Ok(Some(root)) => groups.entry(root).or_default().push(path),
+            _ => {}
+        }
+    }
+    for (root, candidates) in groups {
+        for chunk in candidates.chunks(24) {
+            if chunk.len() > 1 && batch_clear(root, chunk, ignored) == Some(true) {
+                clear.extend(chunk.iter().copied());
+            } else {
+                clear.extend(
+                    chunk
+                        .iter()
+                        .copied()
+                        .filter(|path| (!ignored || git_ignored(path)) && !git_tracked(path)),
+                );
+            }
+        }
+    }
+    clear
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn git_batches_match_single_path_checks_and_never_reuse_old_results() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("repo");
+        let paths = ["-demo/build", "中文 [1]/build", "other/build"].map(|p| root.join(p));
+        let batch = paths.each_ref().map(|p| p.as_path());
+        for dir in batch {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("source"), "keep").unwrap();
+        }
+        fs::write(root.join(".gitignore"), "build/\n").unwrap();
+        let command = |args: &[&str]| {
+            git(&root)?
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .args(args)
+                .status()
+                .ok()
+        };
+        if let Some(status) = command(&["init", "--quiet", "--template="]) {
+            assert!(status.success());
+            assert_eq!(batch_clear(&root, &batch, true), Some(true));
+            assert_eq!(untracked(batch.into_iter(), true), HashSet::from(batch));
+            assert!(
+                command(&[
+                    "--literal-pathspecs",
+                    "add",
+                    "-f",
+                    "--",
+                    "中文 [1]/build/source"
+                ])
+                .unwrap()
+                .success()
+            );
+            assert!(git_tracked(batch[1]));
+            assert_ne!(batch_clear(&root, &batch, false), Some(true));
+            for ignored in [true, false] {
+                let expected: HashSet<_> = batch
+                    .into_iter()
+                    .filter(|p| (!ignored || git_ignored(p)) && !git_tracked(p))
+                    .collect();
+                assert_eq!(expected, HashSet::from([batch[0], batch[2]]));
+                assert_eq!(untracked(batch.into_iter(), ignored), expected);
+            }
+            fs::write(root.join(".gitignore"), "other/build/\n").unwrap();
+            assert_eq!(
+                untracked(batch.into_iter(), true),
+                HashSet::from([batch[2]])
+            );
+        } else {
+            fs::create_dir(root.join(".git")).unwrap();
+        }
+        fs::write(root.join(".git/index"), "corrupt").unwrap();
+        assert!(untracked(batch.into_iter(), true).is_empty());
+        assert!(untracked(batch.into_iter(), false).is_empty());
+    }
 }

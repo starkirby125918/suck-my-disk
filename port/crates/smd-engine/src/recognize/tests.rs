@@ -152,6 +152,88 @@ fn unlocked_projects_and_vendored_manifests_are_never_defaults() {
 }
 
 #[test]
+fn nested_project_stack_keeps_sibling_activity_and_protected_paths_separate() {
+    let f = Fixture::new();
+    for base in ["a", "a/nested", "aa", "a/private/repo"] {
+        for part in ["package.json", "yarn.lock", "node_modules/lib/source"] {
+            f.file(&format!("{base}/{part}"), b"x");
+        }
+    }
+    f.file("a/nested/.git/HEAD", b"invalid");
+    f.file("a/nested/src/fresh", b"x");
+    f.file("a/z-source", b"x");
+    let mut i = f.scan();
+    age(&mut i, NOW - 90 * DAY);
+    for n in &mut i.entries {
+        // Walkers may already have filtered cloud paths. Exercise the
+        // recognizer independently by inserting one in the synthetic index.
+        if let Ok(suffix) = n.path.strip_prefix(f.path("a/private")) {
+            n.path = f.path("a/OneDrive - Team").join(suffix);
+        }
+        if name(&n.path) == "node_modules" {
+            n.bytes = 30 * MB;
+        }
+    }
+    i.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entry(&mut i, "a/nested/src/fresh").modified = NOW;
+    entry(&mut i, "a/OneDrive - Team/repo/package.json").modified = NOW;
+    let results = |i: &Index| projects::recognize(&Context::new(i, 30, false, false, NOW));
+    let out = results(&i);
+    assert_eq!(out.len(), 3);
+    assert!(out.iter().all(|t| t.items.len() == 1));
+    for t in out {
+        if t.title == "nested" {
+            assert_eq!(t.last_active, Some(iso_time(NOW)));
+            assert!(matches!(t.items[0].action, Action::None));
+        } else {
+            assert!(matches!(t.title.as_str(), "a" | "aa"));
+            assert!(t.items[0].preselected);
+        }
+    }
+    entry(&mut i, "a/z-source").modified = NOW;
+    let out = results(&i);
+    assert_eq!(out.iter().filter(|p| p.items[0].preselected).count(), 1);
+    assert_eq!(
+        out.iter().find(|p| p.items[0].preselected).unwrap().title,
+        "aa"
+    );
+}
+
+#[test]
+fn rejected_generic_build_replays_activity_and_nested_project_discovery() {
+    let f = Fixture::new();
+    for path in [
+        "repo/.git/HEAD",
+        "repo/package.json",
+        "repo/node_modules/lib/source",
+        "repo/build/fresh",
+        "repo/build/sub/.git/HEAD",
+        "repo/build/sub/package.json",
+        "repo/build/sub/node_modules/lib/source",
+    ] {
+        f.file(path, b"invalid");
+    }
+    let mut i = f.scan();
+    age(&mut i, NOW - 90 * DAY);
+    entry(&mut i, "repo/build/fresh").modified = NOW;
+    for path in [
+        "repo/build",
+        "repo/node_modules",
+        "repo/build/sub/node_modules",
+    ] {
+        entry(&mut i, path).bytes = 30 * MB;
+    }
+    let out = projects::recognize(&Context::new(&i, 30, false, false, NOW));
+    assert_eq!(out.len(), 2);
+    for t in out {
+        assert_eq!(t.items.len(), 1);
+        assert_eq!(t.items[0].label, "node_modules");
+        assert!(matches!(t.items[0].action, Action::None));
+        assert_eq!(t.last_active == Some(iso_time(NOW)), t.title == "repo");
+    }
+}
+
+#[test]
 fn external_disk_projects_and_hidden_tools() {
     let f = Fixture::new();
     for base in [

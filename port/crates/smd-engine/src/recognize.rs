@@ -37,6 +37,14 @@ fn ext(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+fn known_ext(path: &Path, choices: &'static [&'static str]) -> Option<&'static str> {
+    let suffix = path.extension()?.to_str()?;
+    choices
+        .iter()
+        .copied()
+        .find(|choice| choice.eq_ignore_ascii_case(suffix))
+}
+
 fn protected(name: &str) -> bool {
     matches!(
         name,
@@ -65,11 +73,24 @@ fn protected(name: &str) -> bool {
         )
 }
 
+fn protected_path(path: &Path) -> bool {
+    path.iter().any(|part| {
+        part.to_str().is_some_and(|s| {
+            if s.bytes().any(|b| b.is_ascii_uppercase()) {
+                protected(&s.to_ascii_lowercase())
+            } else {
+                protected(s)
+            }
+        })
+    })
+}
+
 struct Context<'a> {
     index: &'a Index,
     days: u32,
     zh: bool,
     external: bool,
+    protected_root: bool,
     now: i64,
     /// A manifest or .git marker can be smaller than a displayed file node.
     manifests: HashSet<&'a Path>,
@@ -81,32 +102,30 @@ impl<'a> Context<'a> {
         let mut manifests = HashSet::new();
         let mut git = HashSet::new();
         for node in &index.entries {
-            let Some(parent) = node.path.parent() else {
-                continue;
-            };
             let file = name(&node.path);
-            if file == ".git" {
-                git.insert(parent);
+            let marker = file == ".git"
+                || (!node.is_dir
+                    && matches!(
+                        file,
+                        "package.json"
+                            | "pyproject.toml"
+                            | "Cargo.toml"
+                            | "go.mod"
+                            | "Package.swift"
+                            | "pom.xml"
+                            | "build.gradle"
+                            | "build.gradle.kts"
+                            | "setup.py"
+                            | "Gemfile"
+                            | "pubspec.yaml"
+                            | "CMakeLists.txt"
+                    ))
+                || (node.is_dir && file.ends_with(".xcodeproj"));
+            if marker && let Some(parent) = node.path.parent() {
                 manifests.insert(parent);
-            } else if (!node.is_dir
-                && matches!(
-                    file,
-                    "package.json"
-                        | "pyproject.toml"
-                        | "Cargo.toml"
-                        | "go.mod"
-                        | "Package.swift"
-                        | "pom.xml"
-                        | "build.gradle"
-                        | "build.gradle.kts"
-                        | "setup.py"
-                        | "Gemfile"
-                        | "pubspec.yaml"
-                        | "CMakeLists.txt"
-                ))
-                || (node.is_dir && file.ends_with(".xcodeproj"))
-            {
-                manifests.insert(parent);
+                if file == ".git" {
+                    git.insert(parent);
+                }
             }
         }
         Self {
@@ -114,6 +133,7 @@ impl<'a> Context<'a> {
             days,
             zh,
             external,
+            protected_root: protected_path(&index.root),
             now,
             manifests,
             git,
@@ -142,10 +162,12 @@ impl<'a> Context<'a> {
     }
 
     fn visible(&self, path: &Path) -> bool {
-        let Ok(rel) = path.strip_prefix(&self.index.root) else {
-            return false;
-        };
-        if rel.starts_with(".local/share/Trash") {
+        path.strip_prefix(&self.index.root)
+            .is_ok_and(|rel| self.visible_relative(rel))
+    }
+
+    fn visible_relative(&self, rel: &Path) -> bool {
+        if self.protected_root || rel.starts_with(".local/share/Trash") {
             return false;
         }
         if self.external
@@ -156,10 +178,7 @@ impl<'a> Context<'a> {
         {
             return false;
         }
-        !path.iter().any(|part| {
-            part.to_str()
-                .is_some_and(|s| protected(&s.to_ascii_lowercase()))
-        })
+        !protected_path(rel)
     }
 
     fn project_marker(&self, path: &Path) -> bool {
@@ -240,7 +259,7 @@ fn item(id: String, label: impl Into<String>, node: &Node, reason: impl Into<Str
 }
 
 impl Context<'_> {
-    fn can_act(&self, node: &Node) -> bool {
+    fn action_candidate(&self, node: &Node) -> bool {
         !node.incomplete
             && self.visible(&node.path)
             && node
@@ -248,7 +267,10 @@ impl Context<'_> {
                 .to_str()
                 .is_some_and(|s| !s.chars().any(char::is_control))
             && !crate::guard::denied(&node.path)
-            && !crate::guard::git_tracked(&node.path)
+    }
+
+    fn can_act(&self, node: &Node) -> bool {
+        self.action_candidate(node) && !crate::guard::git_tracked(&node.path)
     }
 
     fn trash(&self, item: &mut Item, node: &Node) {

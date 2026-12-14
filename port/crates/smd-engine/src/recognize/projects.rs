@@ -59,7 +59,12 @@ fn venv_layout(ctx: &Context<'_>, dir: &Path) -> bool {
     activation && packages
 }
 
-fn detect(ctx: &Context<'_>, node: &Node, owner: &Path) -> Option<Artifact> {
+fn detect<'a>(
+    ctx: &Context<'_>,
+    node: &'a Node,
+    owner: &Path,
+    generic: &mut impl FnMut(&'a Path) -> bool,
+) -> Option<Artifact> {
     let p = &node.path;
     let parent = p.parent()?;
     let local = |file| ctx.has(parent, file);
@@ -136,7 +141,7 @@ fn detect(ctx: &Context<'_>, node: &Node, owner: &Path) -> Option<Artifact> {
                 .into_iter()
                 .any(local) =>
         {
-            if !crate::guard::git_ignored(p) || crate::guard::git_tracked(p) {
+            if !generic(p) {
                 return None;
             }
             (local("package.json").then_some("npm run build"), false)
@@ -175,7 +180,7 @@ fn excluded(ctx: &Context<'_>, path: &Path) -> bool {
         })
         || path.ends_with("bun/install/global")
         || path.ends_with(".bun/install/global")
-        || !ctx.visible(path)
+        || !ctx.visible_relative(relative)
 }
 
 // Use only local timestamps, including Git activity. Never read prompts or shell history.
@@ -211,7 +216,13 @@ fn activity<'a>(ctx: &'a Context<'_>, project: &Path, newest: i64) -> (i64, &'a 
     result
 }
 
-fn row(ctx: &Context<'_>, n: &Node, artifact: Artifact, sleeping: bool) -> Option<Item> {
+fn row(
+    ctx: &Context<'_>,
+    n: &Node,
+    artifact: Artifact,
+    sleeping: bool,
+    allowed: bool,
+) -> Option<Item> {
     if n.bytes < MB {
         return None;
     }
@@ -219,10 +230,13 @@ fn row(ctx: &Context<'_>, n: &Node, artifact: Artifact, sleeping: bool) -> Optio
     for sub in ctx.below(&n.path) {
         if name(&sub.path) == ".git"
             || (!sub.is_dir
-                && matches!(
-                    ext(&sub.path).as_str(),
-                    "mp4" | "mov" | "mkv" | "webm" | "wav" | "flac" | "mp3" | "exr" | "dpx"
-                ))
+                && known_ext(
+                    &sub.path,
+                    &[
+                        "mp4", "mov", "mkv", "webm", "wav", "flac", "mp3", "exr", "dpx",
+                    ],
+                )
+                .is_some())
         {
             return None;
         }
@@ -263,7 +277,7 @@ fn row(ctx: &Context<'_>, n: &Node, artifact: Artifact, sleeping: bool) -> Optio
                 .into(),
         );
     }
-    if ctx.can_act(n) {
+    if allowed {
         row.tier = Tier::Regenerable;
         row.action = Action::Delete { path: key(&n.path) };
         row.preselected =
@@ -313,18 +327,36 @@ fn small_caches(ctx: &Context<'_>, root: &Path, nodes: &[&Node]) -> Option<Item>
     Some(row)
 }
 
-pub(super) fn recognize(ctx: &Context<'_>) -> Vec<Thing> {
+fn collect<'a>(
+    ctx: &Context<'a>,
+    mut generic: impl FnMut(&'a Path) -> bool,
+) -> Vec<(&'a Path, Project<'a>)> {
     // Index paths are sorted by native components. Once we reach an artifact,
     // skip its whole range to avoid creating projects from vendored manifests.
-    let mut projects = BTreeMap::<&Path, Project>::new();
+    // Native path order keeps every project subtree contiguous. Save indices
+    // of enclosing projects so a file never has to look up all its ancestors.
+    let mut projects = Vec::<(&Path, Project)>::new();
+    let mut active = Vec::<usize>::new();
     let root = ctx.index.root.as_path();
     if !ctx.external && ctx.project_marker(root) {
-        projects.insert(root, Project::default());
+        active.push(0);
+        projects.push((root, Project::default()));
     }
     let mut skip = None::<&Path>;
     for n in &ctx.index.entries {
         let path = n.path.as_path();
         if skip.is_some_and(|p| path.starts_with(p)) {
+            continue;
+        }
+        skip = None;
+        while active
+            .last()
+            .is_some_and(|&i| !path.starts_with(projects[i].0))
+        {
+            active.pop();
+        }
+        let owner = active.last().copied();
+        if !n.is_dir && owner.is_none() {
             continue;
         }
         if excluded(ctx, path) {
@@ -333,30 +365,61 @@ pub(super) fn recognize(ctx: &Context<'_>) -> Vec<Thing> {
             }
             continue;
         }
-        let owner = path.ancestors().skip(1).find(|p| projects.contains_key(p));
         if n.is_dir
-            && let Some(p) = owner
+            && let Some(i) = owner
         {
+            let (p, project) = &mut projects[i];
             if SMALL.contains(&name(path)) {
-                projects.get_mut(p).unwrap().small.push(n);
+                project.small.push(n);
                 skip = Some(path);
                 continue;
             }
-            if let Some(art) = detect(ctx, n, p) {
-                projects.get_mut(p).unwrap().outputs.push((n, art));
+            if let Some(art) = detect(ctx, n, p, &mut generic) {
+                project.outputs.push((n, art));
                 skip = Some(path);
                 continue;
             }
         }
         if n.is_dir && (ctx.git.contains(path) || (owner.is_none() && ctx.project_marker(path))) {
-            projects.entry(path).or_default();
+            active.push(projects.len());
+            projects.push((path, Project::default()));
         } else if !n.is_dir
             && let Some(owner) = owner
         {
-            let project = projects.get_mut(owner).unwrap();
+            let project = &mut projects[owner].1;
             project.newest = project.newest.max(n.modified);
         }
     }
+    projects
+}
+
+pub(super) fn recognize(ctx: &Context<'_>) -> Vec<Thing> {
+    // Skip tentative build directories exactly like other artifacts. If any
+    // isn't ignored and untracked, replay with its subtree visible: it may
+    // contain newer source files, nested projects or different artifacts.
+    let mut pending = Vec::new();
+    let mut projects = collect(ctx, |p| {
+        pending.push(p);
+        true
+    });
+    if !pending.is_empty() {
+        let ignored = crate::guard::untracked(pending.iter().copied(), true);
+        if ignored.len() != pending.len() {
+            projects = collect(ctx, |p| {
+                if pending.binary_search(&p).is_ok() {
+                    ignored.contains(p)
+                } else {
+                    crate::guard::git_ignored(p) && !crate::guard::git_tracked(p)
+                }
+            });
+        }
+    }
+    let candidates = projects
+        .iter()
+        .flat_map(|(_, project)| &project.outputs)
+        .filter(|(n, _)| n.bytes >= MB && ctx.action_candidate(n))
+        .map(|(n, _)| n.path.as_path());
+    let allowed = crate::guard::untracked(candidates, false);
     let mut output = Vec::new();
     for (path, project) in projects {
         if project.outputs.is_empty() && project.small.is_empty() {
@@ -370,7 +433,15 @@ pub(super) fn recognize(ctx: &Context<'_>) -> Vec<Thing> {
         let mut items = project
             .outputs
             .into_iter()
-            .filter_map(|(node, art)| row(ctx, node, art, sleeping))
+            .filter_map(|(node, art)| {
+                row(
+                    ctx,
+                    node,
+                    art,
+                    sleeping,
+                    allowed.contains(node.path.as_path()),
+                )
+            })
             .collect::<Vec<_>>();
         items.extend(small_caches(ctx, path, &project.small));
         if items

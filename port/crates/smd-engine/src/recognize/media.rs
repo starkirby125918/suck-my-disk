@@ -82,11 +82,8 @@ fn video_count(bytes: &[u8]) -> Option<u32> {
     None
 }
 
-fn frame_name(path: &Path) -> Option<(&str, usize, String, u64)> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
-        return None;
-    }
+fn frame_name(path: &Path) -> Option<(&str, usize, &'static str, u64)> {
+    let ext = known_ext(path, &["jpg", "jpeg", "png"])?;
     let stem = path.file_stem()?.to_str()?;
     let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
     let digits = &stem[prefix.len()..];
