@@ -17,6 +17,9 @@ const ui = {
   recent: null, log: null, windows: false,
 };
 const modal = byId("modal");
+// A failed cache write leaves a displayable report, without an actionable
+// snapshot. This is separate from a saved report invalidated by file events.
+const readOnly = () => ui.data?.saveError != null;
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 const dark = () => ui.theme === "dark" || (ui.theme === "system" && systemDark.matches);
 function applyTheme() {
@@ -28,6 +31,7 @@ function save() {
   catch { /* A locked-down WebView may have session-only settings. */ }
 }
 function setAuto(value) {
+  if (readOnly()) return;
   ui.auto = value;
   save();
   if (!ui.data || ui.data.external) return renderContent();
@@ -96,10 +100,17 @@ function showError(error) {
 
 function showFreshness() {
   const warning = byId("stale");
-  warning.hidden = !ui.stale;
-  if (!ui.stale) return;
-  const changed = L("磁盘内容已变化。重新扫描后才能预演清理。", "Files changed. Rescan before reviewing cleanup.");
-  warning.replaceChildren(text(changed, "grow"), btn(L("重新扫描", "Rescan"), () => scan("scan"), "link"));
+  warning.hidden = !ui.stale && !readOnly();
+  if (warning.hidden) return;
+  const changed = readOnly()
+    ? L("扫描完成，但报告未能保存。当前为只读模式，清理和自动刷新已暂停。",
+      "Scan complete. The report could not be saved. This view is read-only. Cleanup and auto-refresh are paused.")
+    : L("磁盘内容已变化。重新扫描后才能预演清理。", "Files changed. Rescan before reviewing cleanup.");
+  const message = div("grow", changed);
+  if (readOnly() && ui.data.saveError) {
+    message.append(elt("details", "save-error", elt("summary", "", L("查看原因", "Show details")), pathText(ui.data.saveError)));
+  }
+  warning.replaceChildren(message, btn(L("重新扫描", "Rescan"), () => scan("scan"), "link"));
   for (const b of document.querySelectorAll("[data-preview]")) b.disabled = true;
   for (const box of document.querySelectorAll("[data-candidate]")) box.showExit?.();
   const agree = byId("confirm-action");
@@ -112,7 +123,7 @@ function showFreshness() {
 
 async function watch(enabled) {
   const snapshot = ui.data;
-  if (!snapshot || snapshot.external || ui.demo) return;
+  if (!snapshot || snapshot.external || ui.demo || readOnly()) return;
   try {
     const status = await invoke("monitor", { epoch: snapshot.epoch, enabled });
     if (snapshot !== ui.data) return;
@@ -179,7 +190,7 @@ async function task(label, work, { stop = false, content = null, after = null } 
 }
 
 async function navigate(key) {
-  if (ui.busy || modal.open) return;
+  if (ui.busy || modal.open || (key === "history" && readOnly())) return;
   showError(null);
   if (key === "map") return openPage([{ node: 0, name: ui.data.root }], 0);
   if (key === "journal") return openJournal(ui.log ? "reload" : "current");
@@ -257,7 +268,7 @@ function openSystem(page) {
 }
 
 function canRequestExit(item) {
-  return !ui.demo && ui.page === "project" && ui.data && !ui.data.external &&
+  return !ui.windows && !ui.demo && !readOnly() && ui.page === "project" && ui.data && !ui.data.external &&
     ui.data.items.get(item.id) === item && item.restore && Number(item.tier) === 1 &&
     item.path && item.action.delete?.path === item.path && item.id === "art:" + item.path &&
     [".venv", "venv", "node_modules", "target", ".build"].includes(item.path.split(/[\\/]/).at(-1));
@@ -418,6 +429,7 @@ function scanStatus() {
 }
 
 function scan(command, args = {}) {
+  if (command === "refresh_events" && readOnly()) return;
   const meter = scanStatus();
   return task(command === "choose_folder" ? L("选择并扫描文件夹", "Choose and scan folder") :
     L("正在扫描与识别…", "Scanning and recognizing…"), async () => {
@@ -438,7 +450,7 @@ function scan(command, args = {}) {
       const recent = result?.welcome ? result : null;
       if (recent) result = null;
       const next = result && Disk.decode(result);
-      const retain = next && command === "scan" && ui.manual && next.root === ui.data?.root;
+      const retain = next && command === "scan" && !readOnly() && ui.manual && next.root === ui.data?.root;
       const previous = [...ui.picked];
       invalidate();
       ui.recent = recent;
@@ -449,6 +461,8 @@ function scan(command, args = {}) {
       if (next) {
         ui.windows = Boolean(next.windows);
         ui.recent = null;
+      }
+      if (next && !readOnly()) {
         if (next.recentError) showError(L("无法保存最近扫描目录。", "Could not save this recent folder."));
         if (next.watch) {
           ui.monitoring = next.watch;
@@ -468,7 +482,7 @@ function scan(command, args = {}) {
 }
 
 function preview() {
-  if (!ui.picked.size || !ui.data || ui.stale) return;
+  if (!ui.picked.size || !ui.data || ui.stale || readOnly()) return;
   const ids = [...ui.picked];
   return task(L("正在复核选择", "Checking selection"), () => {
     if (ui.demo) {
@@ -480,6 +494,7 @@ function preview() {
 }
 
 function reviewPlan(plan) {
+  if (readOnly()) return;
   const body = div("modal-body", pathText(ui.data.root));
   const trash = plan.items.filter(i => Disk.trashOnly(i.action));
   const other = plan.items.filter(i => !Disk.trashOnly(i.action));
@@ -517,7 +532,7 @@ function reviewPlan(plan) {
   if (other.length) {
     const consent = elt("input");
     consent.type = "checkbox";
-    consent.onchange = () => { agree.disabled = !consent.checked || ui.stale; };
+    consent.onchange = () => { agree.disabled = !consent.checked || ui.stale || readOnly(); };
     body.append(elt("label", "row danger consent", consent, L("我已核对不可撤销的操作", "I reviewed the irreversible actions")));
   }
   showModal(L("预演清理", "Review cleanup") + " · " + plan.items.length, body,
@@ -526,7 +541,7 @@ function reviewPlan(plan) {
 }
 
 async function execute(plan) {
-  if (ui.stale || ui.busy || !ui.data) return;
+  if (ui.stale || ui.busy || !ui.data || readOnly()) return;
   const progress = elt("progress");
   progress.max = plan.items.length;
   progress.value = 0;
@@ -573,7 +588,7 @@ document.addEventListener("keydown", event => {
   }
 });
 setInterval(async () => {
-  if (!ui.auto || ui.demo || !ui.data || ui.data.external || ui.busy || ui.poll) return;
+  if (!ui.auto || ui.demo || !ui.data || ui.data.external || readOnly() || ui.busy || ui.poll) return;
   if (ui.monitoring?.active && !ui.stale) {
     ui.poll = watch(null);
     await ui.poll;

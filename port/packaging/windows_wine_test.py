@@ -85,13 +85,19 @@ def run(prefix, current, previous):
             log.seek(0)
             return log.read()
 
-    def setup(packages, component, expected=0):
-        # /D must not redirect any write, even on the first installation.
-        command("wine", packages[component][0], "/S", r"/D=C:\unrelated", expected=expected)
+    def setup(packages, component, expected=0, location=None):
+        # CLI is fixed. GUI accepts a custom path only on the first install.
+        if component == "cli" or (base / "GUI/.smd-owner.ini").is_file():
+            location = r"C:\unrelated"
+        args = ["/D=" + location] if location else []
+        command("wine", packages[component][0], "/S", *args, expected=expected)
         require(not (prefix / "drive_c/unrelated").exists(), "Unexpected /D override")
 
+    def destination(component):
+        return cli if component == "cli" else gui
+
     def inventory(component, version):
-        directory = base / component.upper()
+        directory = destination(component)
         key = registration + component.upper()
         marker = directory / ".smd-owner.ini"
         data = configparser.ConfigParser(interpolation=None)
@@ -104,13 +110,19 @@ def run(prefix, current, previous):
         for name, digest in data["SHA256"].items():
             target = shortcut(component) if name == "Shortcut" else directory / name
             require(sha(target) == digest, f"Unexpected contents of {target.name}")
-        require(len(data["SHA256"]) == 4, "Incomplete manifest")
+        has_alias = component == "cli" and version == current["cli"][1]
+        require(len(data["SHA256"]) == 4 + has_alias, "Incomplete manifest")
+        if has_alias:
+            require(sha(cli / "smd.exe") == sha(cli / "suck-my-disk.exe"),
+                    "Both CLI entry points must be identical executables")
+            require(data["Package"]["PathOwner"] in ("0", "1", "2", "3", "4"),
+                    "Missing PATH ownership")
 
     def shortcut(component):
         return menu / f"SuckMyDisk {component.upper()}.lnk"
 
     def uninstall(component):
-        directory = base / component.upper()
+        directory = destination(component)
         command("wine", directory / "Uninstall.exe", "/S")
         until(lambda: not (directory / ".smd-owner.ini").exists()
               and not shortcut(component).exists(), "Uninstaller did not finish")
@@ -124,7 +136,7 @@ def run(prefix, current, previous):
         require(before == contents(), "Uninstall touched files after a failed inventory check")
 
     def contents():
-        roots = [base, state]
+        roots = [base, state, gui.parent]
         paths = [p for root in roots for p in root.rglob("*") if p.is_file()]
         paths.extend(p for p in menu.glob("SuckMyDisk *.lnk") if p.is_file())
         return {str(p): sha(p) for p in paths}
@@ -146,6 +158,7 @@ def run(prefix, current, previous):
 
     # Pre-existing names must not be adopted, even if the folder is empty.
     cli = base / "CLI"
+    gui = base / "GUI"
     cli.mkdir(parents=True)
     user_file = cli / "smd.exe"
     user_file.write_bytes(b"unrelated binary")
@@ -190,7 +203,10 @@ def run(prefix, current, previous):
         inventory(component, current[component][1])
         if previous:
             before = contents()
-            setup(previous, component, 1638)
+            # Legacy CLI setups reject the unknown alias before comparing versions.
+            previous_numbers = tuple(map(int, previous[component][1].split("-")[0].split(".")))
+            refusal = 2 if component == "cli" and previous_numbers < (0, 4, 0) else 1638
+            setup(previous, component, refusal)
             require(before == contents(), "Refused downgrade changed files")
     print("PASS repair" + (", upgrade and downgrade refusal" if previous else ""), flush=True)
     if previous:
@@ -207,6 +223,112 @@ def run(prefix, current, previous):
     require(note.read_bytes() == b"untouched" and sentinel.read_bytes() == b"synthetic user history",
             "User data changed")
     print("PASS independent uninstall, shortcuts, registry removal and user data retention", flush=True)
+
+    # A path on an upgrade must not override the verified registration.
+    gui = prefix / "drive_c/Custom tools/My GUI"
+    gui.mkdir(parents=True)
+    custom = r"C:\Custom tools\My GUI"
+    setup(current, "gui", 2, custom)
+    gui.rmdir()
+    for unsafe in (r"C:\Custom tools\..\escaped", r"\\server\share\GUI",
+                   r"C:\Custom tools.\GUI", r"relative\GUI"):
+        setup(current, "gui", 2, unsafe)
+    require(not (prefix / "drive_c/escaped").exists(), "Accepted traversal")
+    setup(current, "gui", location=custom)
+    inventory("gui", current["gui"][1])
+    setup(current, "gui", location=r"C:\unrelated")
+    inventory("gui", current["gui"][1])
+    uninstall("gui")
+    require(not gui.exists() and gui.parent.is_dir(), "Custom parent removed or GUI left behind")
+    # A second DOS drive backed solely by a directory in this disposable prefix.
+    other = prefix / "drive_d"
+    other.mkdir()
+    (prefix / "dosdevices/d:").symlink_to(other, target_is_directory=True)
+    gui = other / "Local tools/GUI"
+    setup(current, "gui", location=r"D:\Local tools\GUI")
+    inventory("gui", current["gui"][1])
+    setup(current, "gui", location=r"C:\unrelated")
+    inventory("gui", current["gui"][1])
+    uninstall("gui")
+    require(not gui.exists() and gui.parent.is_dir(), "D: install or uninstall changed the parent")
+    print("PASS GUI directory with spaces, C: and D: drives, repair and unsafe-path refusal", flush=True)
+
+    note.unlink()
+    cli.rmdir()
+    user_path = r"HKCU\Environment"
+    folder = str(cli.relative_to(prefix / "drive_c")).replace("/", "\\")
+    folder = "C:\\" + folder
+
+    def path_is(kind=None, text=""):
+        result = command("wine", "reg", "query", user_path, "/v", "Path", expected=0 if kind else 1)
+        if kind:
+            require(b"    Path    " + kind.encode() + b"    " + text.encode() + b"\r\n" in result,
+                    f"Registry PATH changed unexpectedly ({kind}, {len(text)} characters)")
+
+    def set_path(kind, text):
+        command("wine", "reg", "add", user_path, "/v", "Path", "/t", kind, "/d", text, "/f")
+        path_is(kind, text)
+
+    path_is()
+    raw = r"%USERPROFILE%\tools;" + ";".join(r"C:\Other tools\bin" + str(i) for i in range(128))
+    for kind, original, expected in (
+        ("REG_SZ", "", folder),
+        ("REG_SZ", r"C:\A;C:\B;", "C:\\A;C:\\B;" + folder),
+        ("REG_EXPAND_SZ", raw, raw + ";" + folder),
+        ("REG_SZ", folder.lower() + "\\", folder.lower() + "\\"),
+        ("REG_EXPAND_SZ", r"%LOCALAPPDATA%\Programs\SuckMyDisk\CLI",
+                          r"%LOCALAPPDATA%\Programs\SuckMyDisk\CLI"),
+    ):
+        set_path(kind, original)
+        setup(current, "cli")
+        inventory("cli", current["cli"][1])
+        path_is(kind, expected)
+        setup(current, "cli")
+        path_is(kind, expected)
+        uninstall("cli")
+        path_is(kind, original)
+        require(not cli.exists(), "CLI alias left behind")
+    print("PASS empty, long, expandable, equivalent and pre-existing PATH across reinstall", flush=True)
+
+    set_path("REG_SZ", r"C:\first")
+    setup(current, "cli")
+    alias = cli / "suck-my-disk.exe"
+    original = alias.read_bytes()
+    alias.write_bytes(b"unrelated binary")
+    setup(current, "cli", 2)
+    expect_uninstall_refusal(cli / "Uninstall.exe")
+    require(alias.read_bytes() == b"unrelated binary", "Changed alias was overwritten")
+    alias.write_bytes(original)
+    set_path("REG_SZ", "C:\\first;" + folder + r";C:\later")
+    uninstall("cli")
+    path_is("REG_SZ", r"C:\first;C:\later")
+
+    set_path("REG_SZ", r"C:\keep")
+    menu.chmod(0o555)
+    try:
+        setup(current, "cli", 1603)
+    finally:
+        menu.chmod(0o755)
+    path_is("REG_SZ", r"C:\keep")
+    require(not cli.exists(), "Failed setup did not roll back")
+    command("wine", "reg", "query", registration + "CLI", "/reg:64", expected=1)
+    for kind, invalid in (("REG_SZ", '"C:\\unbalanced'), ("REG_DWORD", "0x1")):
+        set_path(kind, invalid)
+        setup(current, "cli", 1603)
+        path_is(kind, invalid)
+        require(not cli.exists(), "Invalid PATH left an installation")
+    # Use a .reg file rather than passing a value near the process command-line limit.
+    overflow = "C:\\" + "a" * 32748
+    fixture = prefix.parent / "long-path.reg"
+    fixture.write_text('Windows Registry Editor Version 5.00\r\n\r\n'
+                       '[HKEY_CURRENT_USER\\Environment]\r\n"Path"="'
+                       + overflow.replace("\\", "\\\\") + '"\r\n', encoding="utf-16")
+    command("wine", "reg", "import", fixture)
+    path_is("REG_SZ", overflow)
+    setup(current, "cli", 1603)
+    path_is("REG_SZ", overflow)
+    require(not cli.exists(), "An overlong PATH installed only part of the package")
+    print("PASS edited alias, subsequent user PATH changes, invalid PATH and failed setup rollback", flush=True)
 
 
 if __name__ == "__main__":

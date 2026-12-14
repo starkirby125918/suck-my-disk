@@ -1,4 +1,4 @@
-# Windows and Linux · 0.3.0-beta.1
+# Windows and Linux · 0.4.0-beta.1
 
 **English** · [简体中文](README.zh-CN.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
 
@@ -8,13 +8,13 @@
 
 ## Run a local build
 
-These x86-64 beta builds are local, unsigned and unpublished. Extract each portable archive into its own empty directory and run the examples there as a regular user.
+These x86-64 beta builds are local, unsigned and unpublished. Extract each portable archive into its own empty directory and run the examples there. The Windows GUI requires administrator privileges at launch.
 
 | Target | Package | Requirements |
 |---|---|---|
 | Windows portable | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
-| Windows CLI installer | `smd-cli-0.3.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
-| Windows desktop installer | `smd-gui-0.3.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
+| Windows CLI installer | `smd-cli-0.4.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
+| Windows desktop installer | `smd-gui-0.4.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
 | Linux CLI, including servers | `smd-linux-x64.tar.gz` | `smd` needs compatible glibc and system libraries. No desktop, GTK, WebKitGTK, Node, session bus or interactive terminal required. |
 | Linux desktop | `smd-gui-linux-x64.tar.gz` | `smd-gui` needs a graphical session, GTK 3 and WebKitGTK 4.1. Tray support depends on the desktop and its indicator libraries. |
 
@@ -22,18 +22,21 @@ Debian 12 offers `smd-cli` and `smd-gui` as separate amd64 `.deb` packages. They
 
 ### Install on Windows
 
-Close the component you are upgrading. Run its setup and choose English or Simplified Chinese. The two components can coexist under `%LOCALAPPDATA%\Programs\SuckMyDisk` in `CLI` and `GUI`. Each gets a Start menu shortcut. The CLI shortcut opens a prompt with help. Setup leaves `PATH` unchanged. You can also run `& "$env:LOCALAPPDATA\Programs\SuckMyDisk\CLI\smd.exe" --help` in PowerShell.
+1. Exit both programs and back up the whole `%LOCALAPPDATA%\smd-port` directory, including SQLite sidecars. First use upgrades the state database. Update the CLI and GUI together. Older binaries cannot open the new schema. For rollback, preserve the new data separately and restore the old backup.
+2. **CLI setup** installs two equivalent commands in `%LOCALAPPDATA%\Programs\SuckMyDisk\CLI` and adds the directory to the user `PATH` when needed. Restart the terminal and check `smd --version` and `suck-my-disk --version`. Use `Get-Command smd,suck-my-disk -All` to check name conflicts. Removal only touches a PATH entry identifiable as the installer's own.
+3. **GUI setup** accepts a new private folder on a fixed local drive writable by the current user, such as `D:\Apps\SuckMyDisk\GUI`. Upgrades reuse that location. To change it, uninstall the GUI and reinstall. Setup runs as the current user.
+4. Launch via Start, Explorer or `Start-Process .\smd-gui.exe -ArgumentList '--demo'`. Both installed and portable Windows GUIs require administrator privileges. Follow Windows UAC policy. Cancelling the prompt prevents startup. Using another administrator account changes the home and state directory. Recycling requires a verified match with the desktop owner. Elevated mode uses only machine-registered Git and restricts cleanup if verification fails. The CLI requests no elevation.
 
 If WebView2 is missing, GUI setup stops. Install the Evergreen x64 runtime from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) and retry. The installers do not download it. Uninstall the components separately in Installed apps. Local reports and recovery records remain. Setup was exercised in isolated Wine with simulated runtime detection. Native Windows installation and upgrade validation are pending.
 
-### Windows PowerShell
+### Windows PowerShell (portable build)
 
 ```powershell
 .\smd.exe --version
 .\smd.exe scan . --threads 4 --json
 .\smd.exe things --root . -v
 .\smd.exe reclaim --root . --dry-run --json
-.\smd-gui.exe --demo
+Start-Process .\smd-gui.exe -ArgumentList '--demo'
 ```
 
 ### Headless Linux
@@ -58,7 +61,7 @@ On Linux, run `./smd-gui --demo` from the desktop package. The demo uses synthet
 
 Browse categories, the disk map and timeline. Select actions, review the affected paths and acknowledge irreversible actions before the native confirmation. Open the journal without a scan by choosing a folder. On Windows, Apps can open Installed apps for system-managed software. The journal opens the Recycle Bin. On supported desktops the tray shows free space and reopens the window.
 
-**Request program exit.** In Projects, select an eligible artifact under `.venv`, `venv`, `node_modules`, `target` or `.build`. Only a single verified executable inside that folder, owned by the current user, is eligible. Save your work before checking its full path and PID in the native dialog. Only an explicit request can send `WM_CLOSE` on Windows or `SIGTERM` on Linux. A program may ignore the request or exit with unsaved changes. The app rescans and requires a new preview. It never force-kills the program or retries cleanup automatically.
+**Request program exit on Linux.** In Projects, select an eligible artifact under `.venv`, `venv`, `node_modules`, `target` or `.build`. Only a single verified executable inside that folder, owned by the current user, is eligible. Save your work before checking its full path and PID in the native dialog. Only an explicit request can send `SIGTERM` on Linux. In the Windows administrator GUI, close programs manually. A program may ignore the request or exit with unsaved changes. The app rescans and requires a new preview. It never force-kills the program or retries cleanup automatically.
 
 Automatic refresh is off by default. On the idle overview, the app can rescan changed subtrees, with periodic full scans. The watcher covers up to 256 directories including the root. Incomplete coverage, missed events or a partial index can force a full scan. External volumes require manual refresh. No background service catches up while the app is closed.
 
@@ -122,7 +125,9 @@ Exit codes are `0` for success under the exclusion rules, `1` for runtime or I/O
 
 ## Local data and limits
 
-- **Storage.** The CLI and desktop share `smd.sqlite`, including snapshots, history, short-lived plans, recent folders, recovery receipts and action records. Linux uses `$XDG_STATE_HOME/smd-port` or `$HOME/.local/state/smd-port`. Windows uses `%LOCALAPPDATA%\smd-port`. An absolute `SMD_HOME` overrides the state location. It does **not** restrict the scan or redirect the Trash. Use a private local directory outside your test tree.
+**Upgrading to 0.4.** Close both components and back up the whole state directory. Opening v1 or v2 upgrades the database to v3 while retaining history, journal, recent roots and recovery receipts. Rescan to replace old snapshots. New indexes, reports and daily history use 256 KiB parts within a single transaction to avoid SQLite's `string or blob too big` error on large scans. If saving fails, you can still browse the desktop results in read-only mode. Check the error details, free space and write access to the state directory, then rescan before cleanup.
+
+- **Storage.** The CLI and desktop share `smd.sqlite`, including snapshots, history, short-lived plans, recent folders, recovery receipts and action records. Linux uses `$XDG_STATE_HOME/smd-port` or `$HOME/.local/state/smd-port`. Windows uses `%LOCALAPPDATA%\smd-port`. An absolute `SMD_HOME` overrides the state location for ordinary users. Elevated Windows processes refuse that override. Unset it before launching. It does **not** restrict the scan or redirect the Trash. Use a private local directory outside your test tree.
 - **Privacy.** Reports can read selected metadata and file headers, app manifests, profile databases and local activity timestamps. The state, journal and JSON can reveal paths, titles, restoration instructions and usage patterns. Redact exports. Back up the state with both programs closed, including SQLite sidecar files. Volume locks can live in the runtime or temporary directory. WebView preferences and caches are separate. Clear recent folder shortcuts in desktop Settings to hide those entries while preserving files, reports, history and receipts. Exit requests check local process identities. Linux recycling and recovery may read an entire file or directory to check its contents.
 - **Linux.** Requires [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) on Linux 5.6+ and `/proc/self/fd`. The scanner allows ext, XFS, Btrfs, F2FS, tmpfs, OverlayFS, FAT, exFAT and kernel ntfs3. Network shares and FUSE roots are unsupported. [Trash](https://specifications.freedesktop.org/trash/latest/) uses `$XDG_DATA_HOME/Trash` or `$HOME/.local/share/Trash` on the same volume, or a verified volume-local `.Trash/$uid` or `.Trash-$uid`. If unavailable, the move fails.
 - **Windows.** Scan local fixed or removable drives. Reparse points and offline or recall-marked objects are excluded. Recycling is limited to a desktop Shell on local fixed NTFS, with ordinary drive-letter paths below 260 UTF-16 code units. The Shell veto and outcome checks were tested with simulated callbacks. Actual recovery, disabled bins and quota limits still require isolated Windows tests.
@@ -158,17 +163,19 @@ cargo build --locked --release -p smd-gui
 cargo run --locked -p smd-gui -- --demo
 ```
 
+On Windows, launch the GUI with Explorer or PowerShell `Start-Process .\target\release\smd-gui.exe -ArgumentList '--demo'` instead of the Linux `cargo run` examples. A non-elevated Cargo process can return Windows error 740. The desktop test harness runs as the invoking user.
+
 ### Windows installer builds
 
-Run from the repository root with Python 3.11+, NSIS 3 and the x64 build tools. This example keeps the beta in a separate build directory. The packaging step refuses an existing installer filename. `--check` inspects existing packages without running them.
+Run from the repository root with Python 3.11+, Unicode NSIS 3, MSVC x86 and x64 build tools and the Windows SDK. This example keeps the beta in a separate build directory. The packaging step refuses an existing installer filename. `--check` inspects existing packages without running them.
 
 ```powershell
-cargo build --manifest-path port/Cargo.toml --target-dir port/target/beta-release --release --locked -p smd-cli -p smd-gui
-python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release
-python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release --check
+cargo build --manifest-path port/Cargo.toml --target-dir port/target/perf-release --release --locked -p smd-cli -p smd-gui
+python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release
+python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release --check
 ```
 
-Find the files in `port/target/windows-beta1`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
+Find the files in `port/target/windows-040`. If you used the default Cargo output, run `python -B port/packaging/windows.py both` and `python -B port/packaging/windows.py both --check` instead.
 
 ## Reproduce the checks
 
@@ -196,13 +203,21 @@ python fixtures/sample.py target/Studio target/release/smd
 cargo run --locked -p smd-gui -- target/Studio
 ```
 
-### One measurement during development
+### Large directories and version comparison
+
+Place the same `scan_profile.rs` under `smd-engine/examples/` in both checkouts. In each, run `cargo build --release --locked -p smd-engine --example scan_profile`. Use `python -B fixtures/compare_scans.py <old-example> <new-example> --files 30000 --threads 1 8 --rounds 5`. After warmup, the script alternates builds on one synthetic tree, comparing native paths, identities, times, links, allocations, errors and recognition. It normalizes live free space only during classification and checks the cache against the original values.
+
+Compared with 0.3.0-beta.1, the median combined time for indexing, recognition and index storage with eight workers fell from 1.103 to 0.900 s on Windows and 0.217 to 0.139 s in Debian. Node digests, report digests and independent counts matched. These timings exclude the GUI, saving the full report and cache reads. The CLI measurements below are a separate experiment.
+
+Run `cargo test --release --locked -p smd-engine --lib -- store::snapshot::tests --include-ignored --test-threads=1` for the default limit tests. Allow about 1 GiB of memory and 1.1 GB of temporary space. On Windows, `python -B fixtures/windows_safety.py target/release/smd.exe` leaves the host Recycle Bin alone. Live Shell tests require a separate Windows Sandbox guest. Run `python3 -B fixtures/linux_gui.py /usr/bin/smd-gui` for Linux desktop tests. See the script for dependencies.
+
+### 100,000-file stress test
 
 The 100,000-name fixture had 99,998 distinct files, 426 subdirectories and 143,759,131 logical bytes. On both platforms, all three worker counts matched the independent manifest, access denial returned `3`, interruption returned `130` and the original manifest remained unchanged.
 
 | System | Allocated bytes | 1 / 4 / 8 workers, seconds | Highest sampled resident memory, bytes |
 |---|---:|---:|---:|
-| Windows 11 x64 | 5,412,640 | 31.4973 / 8.3439 / 5.8436 | 95,137,792 |
-| Debian 12 x64 container | 29,306,880 | 1.4405 / 1.0592 / 0.8556 | 76,615,680 |
+| Windows 11 x64 | 5,412,640 | 9.9244 / 3.6452 / 2.8757 | 41,390,080 |
+| Debian 12 x64 container | 29,310,976 | 0.6836 / 0.4698 / 0.4674 | 27,328,512 |
 
-These single runs used optimized CLI builds before the update command was integrated. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only. See [test coverage](../docs/test-parity.md) for verification scope and gaps.
+These are single runs of this beta with `stress.py`. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only. See [test coverage](../docs/test-parity.md) for verification scope and gaps.

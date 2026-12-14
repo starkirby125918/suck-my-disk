@@ -1,4 +1,4 @@
-# Windows 与 Linux · 0.3.0-beta.1
+# Windows 与 Linux · 0.4.0-beta.1
 
 [English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
 
@@ -8,13 +8,13 @@
 
 ## 试用本地构建包
 
-以下 x86-64 测试包仅在本地构建，未对外发布或签名。把便携压缩包分别解压到空目录，再以普通用户身份在对应目录执行示例命令。
+以下 x86-64 测试包仅在本地构建，未对外发布或签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。Windows 图形版启动需要管理员权限。
 
 | 目标 | 本地构建包 | 运行条件 |
 |---|---|---|
 | Windows 便携版 | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
-| Windows 命令行安装器 | `smd-cli-0.3.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
-| Windows 图形版安装器 | `smd-gui-0.3.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
+| Windows 命令行安装器 | `smd-cli-0.4.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
+| Windows 图形版安装器 | `smd-gui-0.4.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
 | Linux 命令行，含服务器 | `smd-linux-x64.tar.gz` | `smd` 需要兼容的 glibc 及系统库，无需桌面、GTK、WebKitGTK、Node、会话总线或交互终端。 |
 | Linux 桌面 | `smd-gui-linux-x64.tar.gz` | `smd-gui` 需要图形会话、GTK 3 及 WebKitGTK 4.1。托盘功能取决于桌面和指示器库。 |
 
@@ -22,18 +22,21 @@ Debian 12 也可以单独安装 `smd-cli` 或 `smd-gui` 的 amd64 `.deb`。两�
 
 ### Windows 安装
 
-升级前关闭相应组件。运行安装器，选择简体中文或英文。两个组件可以共存，分别装入 `%LOCALAPPDATA%\Programs\SuckMyDisk` 下的 `CLI` 和 `GUI`，各自有开始菜单快捷方式。命令行快捷方式会打开显示帮助的终端。安装器不会更改 `PATH`。在 PowerShell 也可以运行 `& "$env:LOCALAPPDATA\Programs\SuckMyDisk\CLI\smd.exe" --help`。
+1. 升级前退出两个程序，备份整个 `%LOCALAPPDATA%\smd-port`，包括 SQLite 附属文件。首次使用新版会升级状态库，旧版无法打开新版库。请同时更新 CLI 和 GUI。回退须另行保留新版数据，再恢复旧版备份。
+2. **命令行安装器**在当前用户的 `%LOCALAPPDATA%\Programs\SuckMyDisk\CLI` 安装两个等价命令，按需追加用户 `PATH`。关闭并重新打开终端，用 `smd --version`、`suck-my-disk --version` 检查。若同名命令优先，用 `Get-Command smd,suck-my-disk -All` 查看来源。卸载只移除能明确归属本安装器的路径项。
+3. **图形版安装器**首次安装可选本地固定盘上尚未创建、当前用户可写的专用目录，例如 `D:\Apps\SuckMyDisk\GUI`。升级沿用原位置。需换路径时先卸载图形版，再重装。安装器本身以普通用户运行。
+4. 用开始菜单、资源管理器或 `Start-Process .\smd-gui.exe -ArgumentList '--demo'` 启动。安装版与便携版均要求管理员权限。按 Windows 策略完成 UAC，取消则不会启动。使用其他管理员账号时，主目录和状态库属于该账号，桌面身份无法核对时不可回收。提权时只信任系统级注册的 Git，无法验证时相关清理项受限。CLI 不主动提权。
 
 缺少 WebView2 时图形版安装会停止。请从[微软](https://developer.microsoft.com/microsoft-edge/webview2/)获取常青版 x64 运行时，安装后再试。安装器不会下载运行时。可通过系统“已安装的应用”分别卸载两个组件，本地报告和还原记录会保留。安装器目前仅在隔离的 Wine 环境试运行，运行时检测使用模拟数据。仍需验证原生 Windows 安装和升级。
 
-### Windows PowerShell
+### Windows PowerShell（便携版）
 
 ```powershell
 .\smd.exe --version
 .\smd.exe scan . --threads 4 --json
 .\smd.exe things --root . -v
 .\smd.exe reclaim --root . --dry-run --json
-.\smd-gui.exe --demo
+Start-Process .\smd-gui.exe -ArgumentList '--demo'
 ```
 
 ### Linux 无桌面环境
@@ -58,7 +61,7 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 
 在分类、空间地图和时间线中查看结果。勾选项目后，核对预演路径和不可撤销的操作，再通过系统对话框确认。可直接选目录查日志，无需先扫描。Windows 的“应用”页可打开系统“已安装的应用”，日志页可打开系统回收站。支持托盘的桌面可以从托盘查看剩余空间和重新打开窗口。
 
-**请求程序退出。** 在“项目”中勾选符合条件的 `.venv`、`venv`、`node_modules`、`target` 或 `.build` 产物。仅可请求退出目录内可唯一核实、属于当前用户的独立程序。先保存工作，再到原生确认框核对程序完整路径和 PID。只有明确确认才会向 Windows 程序发送 `WM_CLOSE`，或向 Linux 程序发送 `SIGTERM`。程序可能忽略请求，也可能退出并丢失未保存的改动。应用会重新扫描，清理需重新预演。不会强制结束程序，也不会自动重试清理。
+**Linux 请求程序退出。** 在“项目”中勾选符合条件的 `.venv`、`venv`、`node_modules`、`target` 或 `.build` 产物。仅可请求退出目录内可唯一核实、属于当前用户的独立程序。先保存工作，再到原生确认框核对程序完整路径和 PID。只有明确确认才会向 Linux 程序发送 `SIGTERM`。Windows 管理员界面请手动退出占用程序。程序可能忽略请求，也可能退出并丢失未保存的改动。应用会重新扫描，清理需重新预演。不会强制结束程序，也不会自动重试清理。
 
 自动刷新默认关闭。停留在概览页且没有操作时，程序可按变化重扫子树，并定期全扫。监听上限含根目录共 256 个目录。覆盖不足、事件丢失或原索引不完整时可能回退全扫。外接卷需要手动刷新。程序关闭后没有后台服务记录变化。
 
@@ -122,7 +125,9 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 
 ## 本地数据和限制
 
-- **存储。** 命令行与桌面端共用 `smd.sqlite`，其中包含快照、历史、短期计划、最近目录、还原凭据和操作记录。Linux 使用 `$XDG_STATE_HOME/smd-port` 或 `$HOME/.local/state/smd-port`，Windows 使用 `%LOCALAPPDATA%\smd-port`。绝对路径 `SMD_HOME` 可覆盖状态目录。它**不会**限制扫描范围或重定向回收站。建议放在测试树外的私有本地目录。
+**升级到 0.4。** 退出两端并备份整个状态目录。首次打开时，数据库从 v1/v2 升级到 v3，保留历史、日志、最近目录和还原凭据。旧快照需重扫。新索引、报告和每日历史按 256 KiB 分块，在同一事务中保存，避免大目录触发 SQLite 的 `string or blob too big`。若保存失败，桌面可只读浏览本次扫描。检查提示、磁盘剩余空间和状态目录可写性，重扫成功后再清理。
+
+- **存储。** 命令行与桌面端共用 `smd.sqlite`，其中包含快照、历史、短期计划、最近目录、还原凭据和操作记录。Linux 使用 `$XDG_STATE_HOME/smd-port` 或 `$HOME/.local/state/smd-port`，Windows 使用 `%LOCALAPPDATA%\smd-port`。普通权限下绝对路径 `SMD_HOME` 可覆盖状态目录。Windows 提权进程拒绝该覆盖，启动前请取消设置。它**不会**限制扫描范围或重定向回收站。建议放在测试树外的私有本地目录。
 - **隐私。** 生成报告时可能读取元数据、部分文件头、应用清单、浏览器配置库和本机活动时间。状态库、日志和 JSON 可能包含路径、标题、恢复指令及使用习惯。分享前请脱敏。备份状态前请关闭两个入口，并保留 SQLite 附属文件。卷锁可位于运行时目录或临时目录。WebView 偏好与缓存单独存储。桌面设置可清除最近扫描快捷入口，文件、报告、历史与还原记录保留。针对项目产物发出退出请求时，程序会核对本机进程身份。Linux 回收与还原为核对内容可能读取整个目标文件或目录。
 - **Linux。** 需要 Linux 5.6+ 上可用的 [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) 与 `/proc/self/fd`。允许扫描 ext、XFS、Btrfs、F2FS、tmpfs、OverlayFS、FAT、exFAT 和内核 ntfs3。不支持网络共享和 FUSE 根。[回收站](https://specifications.freedesktop.org/trash/latest/)使用同卷的 `$XDG_DATA_HOME/Trash` 或 `$HOME/.local/share/Trash`，其他卷使用经核验的 `.Trash/$uid` 或 `.Trash-$uid`。没有可用回收位置时移动失败。
 - **Windows。** 可扫描本地固定盘或可移动盘，跳过重解析点、离线项及带召回标记的对象。回收仅限有桌面 Shell 的本地固定 NTFS 盘，使用短于 260 个 UTF-16 码元的普通盘符路径。Shell 否决与结果核验已用模拟回调测试。真实还原、禁用回收站和配额上限仍需在隔离 Windows 账号验证。
@@ -158,17 +163,19 @@ cargo build --locked --release -p smd-gui
 cargo run --locked -p smd-gui -- --demo
 ```
 
+Windows 请用资源管理器或 PowerShell `Start-Process .\target\release\smd-gui.exe -ArgumentList '--demo'` 启动。以下桌面端 `cargo run` 命令适用于 Linux，Windows 普通权限下直接使用 Cargo 启动可能报错 740。桌面测试程序仍以调用者权限运行。
+
 ### Windows 安装器构建
 
-在仓库根运行，需 Python 3.11+、NSIS 3 和 x64 构建工具。此例用独立目录构建测试版。打包脚本拒绝覆盖同名安装器。`--check` 检查已有包，不运行安装程序。
+在仓库根运行，需 Python 3.11+、Unicode NSIS 3、MSVC x86/x64 构建工具及 Windows SDK。此例用独立目录构建测试版。打包脚本拒绝覆盖同名安装器。`--check` 检查已有包，不运行安装程序。
 
 ```powershell
-cargo build --manifest-path port/Cargo.toml --target-dir port/target/beta-release --release --locked -p smd-cli -p smd-gui
-python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release
-python -B port/packaging/windows.py both --out windows-beta1 --release port/target/beta-release/release --check
+cargo build --manifest-path port/Cargo.toml --target-dir port/target/perf-release --release --locked -p smd-cli -p smd-gui
+python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release
+python -B port/packaging/windows.py both --out windows-040 --release port/target/perf-release/release --check
 ```
 
-产物在 `port/target/windows-beta1`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
+产物在 `port/target/windows-040`。若使用了 Cargo 默认输出目录，则运行 `python -B port/packaging/windows.py both` 和 `python -B port/packaging/windows.py both --check`。
 
 ## 复现检查
 
@@ -196,13 +203,21 @@ python fixtures/sample.py target/Studio target/release/smd
 cargo run --locked -p smd-gui -- target/Studio
 ```
 
-### 开发阶段实测
+### 大目录与版本对比
+
+在本版和旧版的 `smd-engine/examples/` 中使用相同的 `scan_profile.rs`，分别执行 `cargo build --release --locked -p smd-engine --example scan_profile`。运行 `python -B fixtures/compare_scans.py <旧版示例路径> <新版示例路径> --files 30000 --threads 1 8 --rounds 5`。该脚本先预热，再在同一棵临时树上交替运行，比较原生路径、身份、时间、链接、分配量、错误及分类结果。仅在分类时固定实时可用空间，另按原值检查缓存往返。
+
+相对 0.3.0-beta.1，8 线程下索引、分类与保存索引合计中位数，Windows 为 1.103 → 0.900 秒，Debian 容器为 0.217 → 0.139 秒。各组逐项摘要和独立清单一致。这里只统计三个阶段，不含 GUI、完整报告写入或读取缓存。下表是另一组独立的 CLI 测量。
+
+用 `cargo test --release --locked -p smd-engine --lib -- store::snapshot::tests --include-ignored --test-threads=1` 运行默认上限回归，需预留约 1 GiB 内存和 1.1 GB 临时空间。Windows 原生非破坏性检查用 `python -B fixtures/windows_safety.py target/release/smd.exe`，真实回收仅在 Windows Sandbox 来宾中单独测试。Linux 桌面用 `python3 -B fixtures/linux_gui.py /usr/bin/smd-gui`，依赖见脚本。
+
+### 10 万文件压力测试
 
 10 万个文件名的样本含 99,998 个独立文件、426 个子目录，逻辑总量 143,759,131 字节。两端的三种并行度均与独立清单一致。拒绝访问返回 `3`，中断返回 `130`，原始清单保持不变。
 
 | 系统 | 分配字节数 | 1 / 4 / 8 线程耗时（秒） | 采样驻留内存峰值（字节） |
 |---|---:|---:|---:|
-| Windows 11 x64 | 5,412,640 | 31.4973 / 8.3439 / 5.8436 | 95,137,792 |
-| Debian 12 x64 容器 | 29,306,880 | 1.4405 / 1.0592 / 0.8556 | 76,615,680 |
+| Windows 11 x64 | 5,412,640 | 9.9244 / 3.6452 / 2.8757 | 41,390,080 |
+| Debian 12 x64 容器 | 29,310,976 | 0.6836 / 0.4698 / 0.4674 | 27,328,512 |
 
-这两次单次实验使用加入更新命令之前的优化构建，耗时含进程启动和索引落盘。文件系统、机器负载及操作系统缓存不同，数据仅作各自环境的参考。验证范围和缺口见 [测试对照](../docs/test-parity.zh-CN.md)。
+以上为本版 `stress.py` 单次实测，耗时含进程启动和索引落盘。文件系统、机器负载及操作系统缓存不同，数据仅作各自环境的参考。验证范围和缺口见 [测试对照](../docs/test-parity.zh-CN.md)。

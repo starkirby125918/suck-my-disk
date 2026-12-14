@@ -249,9 +249,105 @@ test("native scan errors discard stale results and a later retry can succeed", a
   assert.equal(x.state.data, null);
   assert.match(x.alert.textContent, /<b>cannot open/);
   assert.doesNotMatch(x.content.textContent, /9,007/);
+  assert.doesNotMatch(x.content.textContent, /folder access|permissions/i);
   fail = false;
   await x.click(x.content, "Rescan");
   assert.equal(x.state.data.root, "/tmp/演示");
+});
+
+test("an unsaved scan keeps the map and categories but revokes selections and snapshot commands", async () => {
+  let saved = true;
+  const data = projectSample();
+  const target = data.report.things[1].items[0];
+  target.preselected = true;
+  const x = await app((command, args) => {
+    if (command === "scan") return saved ? data : { ...data, epoch: 5, saveError: "Cache blocked <b>test</b>" };
+    if (command === "listing") {
+      assert.equal(args.epoch, 5);
+      return args.node ? { count: 0, rows: [] }
+        : { count: 1, rows: [{ node: 8, path: target.path, name: "target", isDir: true, bytes: target.bytes }] };
+    }
+    if (command === "monitor" && saved) return { active: true, changed: false };
+    if (command === "check_update") return { version: "fixture", trusted: false };
+    throw new Error("Unexpected " + command);
+  });
+  await x.run("navigate('project')");
+  const old = x.content.find("input").find(b => b.type === "checkbox");
+  old.onchange();
+  assert.ok(x.state.manual);
+  x.state.auto = true;
+  saved = false;
+  await x.run("scan('scan')");
+  assert.equal(x.state.data.epoch, 5);
+  assert.equal(x.state.picked.size, 0);
+  assert.equal(x.state.manual, false);
+  assert.equal(x.alert.hidden, true);
+  assert.equal(x.stale.hidden, false);
+  assert.match(x.stale.textContent, /could not be saved/);
+  assert.match(x.stale.textContent, /Cache blocked <b>test<\/b>/);
+  assert.equal(x.stale.find("b").length, 0);
+  assert.match(x.content.textContent, /Read-only report/);
+  assert.doesNotMatch(x.content.textContent, /selectable|Review cleanup|Periodic rescan/);
+  await x.click(x.content, "Explore disk map");
+  await x.run("openPage([...ui.stack, ui.listing.rows[0]], 0)");
+  assert.match(x.content.textContent, /target/);
+  assert.equal(x.content.find("input").length, 0);
+  assert.equal(x.selection.hidden, true);
+  assert.equal(x.stale.hidden, false);
+  await x.run("navigate('project')");
+  old.checked = true;
+  old.onchange();
+  assert.equal(x.state.picked.size, 0);
+  assert.doesNotMatch(x.content.textContent, /Request program exit|Move to Trash/);
+  assert.equal(x.content.find("input").filter(b => b.type === "checkbox").length, 0);
+  x.state.picked.add(target.id);
+  await x.run("preview()");
+  await x.run("execute({items:[],planId:'old'})");
+  await x.run("requestExit([...ui.data.items.values()][1])");
+  await x.run("navigate('history')");
+  await x.run("navigate('settings')");
+  assert.ok(x.content.find("button").find(b => b.textContent === "On").disabled);
+  await x.run("watch(true)");
+  await x.run("scan('refresh_events')");
+  await x.run("navigate('overview')");
+  Object.assign(x.state, { lastScan: 0, lastFullScan: 0 });
+  await x.tick();
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "scan", "listing", "listing", "check_update"]);
+  saved = true;
+  await x.click(x.stale, "Rescan");
+  assert.equal(x.stale.hidden, true);
+  assert.deepEqual([...x.state.picked], [target.id]);
+  assert.deepEqual(x.calls.slice(-2).map(c => c.command), ["scan", "monitor"]);
+  await x.run("navigate('project')");
+  assert.equal(x.selection.hidden, false);
+  assert.ok(x.content.find("input").some(b => b.type === "checkbox"));
+});
+
+test("watch refresh can return a read-only report and pause all periodic work until F5", async () => {
+  const x = await app(command => {
+    if (command === "scan") return sample();
+    if (command === "monitor") return { active: true, changed: false };
+    if (command === "refresh_events") return {
+      ...sample(), epoch: 7, saveError: "缓存不可写", watch: { active: true, changed: true },
+    };
+    throw new Error("Unexpected " + command);
+  }, "zh-CN");
+  Object.assign(x.state, { auto: true, stale: true, lastScan: Date.now() - 7000 });
+  await x.tick();
+  await flush();
+  assert.ok(!x.stale.hidden);
+  assert.match(x.stale.textContent, /报告未能保存/);
+  assert.match(x.stale.textContent, /缓存不可写/);
+  assert.doesNotMatch(x.content.textContent, /预演清理|定时重扫/);
+  assert.equal(x.state.data.epoch, 7);
+  assert.equal(x.state.monitoring, null);
+  Object.assign(x.state, { lastFullScan: 0, lastScan: 0 });
+  await x.tick();
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "refresh_events"]);
+  x.document.keydown({ key: "F5", preventDefault() {} });
+  await flush();
+  assert.deepEqual(x.calls.slice(-2).map(c => c.command), ["scan", "monitor"]);
+  assert.equal(x.stale.hidden, true);
 });
 
 test("delayed scan blocks reentry and cancellation uses its own command", async () => {
@@ -742,6 +838,18 @@ function projectSample() {
   }] });
   return data;
 }
+
+test("administrator GUI explains manual exit instead of requesting a process close", async () => {
+  const x = await app(command => {
+    assert.equal(command, "scan");
+    return { ...projectSample(), windows: true };
+  });
+  await x.run("navigate('project')");
+  assert.doesNotMatch(x.content.textContent, /Request program exit/);
+  assert.match(x.content.textContent, /administrator mode/);
+  await x.run("requestExit([...ui.data.items.values()][1])");
+  assert.deepEqual(x.calls.map(c => c.command), ["scan"]);
+});
 
 test("program exit uses only a selected report row and never retries cleanup", async () => {
   const x = await app((command, args) => {

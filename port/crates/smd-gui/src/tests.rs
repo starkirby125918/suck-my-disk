@@ -14,7 +14,7 @@ fn node(path: PathBuf, bytes: u64, is_dir: bool) -> Node {
     }
 }
 
-fn tree() -> Index {
+pub(super) fn tree() -> Index {
     let root = PathBuf::from("fixture");
     let mut entries = vec![
         node(root.join("a"), 123, true),
@@ -172,6 +172,38 @@ fn desktop_revoke_and_refresh() {
         remember: true,
         ..Default::default()
     };
+    // An occupied state path makes SQLite unavailable without requiring a
+    // particular OS, account privilege or disk quota. Nothing is written to
+    // the user's real state directory, including on a failed assertion.
+    let state = parent.join("private");
+    fs::write(&state, b"blocked").unwrap();
+    s.current = Some(plan());
+    let read_only = s.refresh(false, 30, &flag, None).unwrap();
+    let unsaved = s.epoch;
+    assert!(
+        read_only["saveError"]
+            .as_str()
+            .unwrap()
+            .contains("无法保存扫描结果")
+    );
+    assert_eq!(read_only["recentError"], false);
+    assert_eq!(read_only["summary"]["files"], "1");
+    assert!(!read_only["report"]["things"].as_array().unwrap().is_empty());
+    assert!(s.snapshot.is_none());
+    assert!(s.current.is_none());
+    assert!(s.take_plan("single").is_err());
+    assert!(s.require_fresh().is_err());
+    assert!(s.review(unsaved, &["fake".into()], &flag).is_err());
+    assert!(s.monitor_status(unsaved, Some(true)).is_err());
+    assert!(s.monitor_status(unsaved, None).is_err());
+    assert!(s.refresh_events(unsaved, false, 30, &flag).is_err());
+    assert_eq!(
+        page(s.display_index(unsaved).unwrap(), 0, 0).unwrap()["rows"][0]["name"],
+        "Viewer.AppImage"
+    );
+    assert!(s.display_index(unsaved - 1).is_err());
+    assert_eq!(fs::read(&state).unwrap(), b"blocked");
+    fs::remove_file(&state).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let capture = seen.clone();
     let progress = Channel::new(move |body| {
@@ -185,6 +217,10 @@ fn desktop_revoke_and_refresh() {
         Ok(())
     });
     let response = s.refresh(false, 30, &flag, Some(progress)).unwrap();
+    assert!(response["saveError"].is_null());
+    assert!(s.read_only_index.is_none());
+    assert!(s.display_index(unsaved).is_err());
+    assert!(s.snapshot(unsaved).is_err());
     {
         let counters = seen.lock().unwrap();
         assert!(counters.len() >= 2);
@@ -261,6 +297,35 @@ fn desktop_revoke_and_refresh() {
         fresh.generation
     );
     assert_eq!(fs::read(sample).unwrap(), b"fixture only");
+    // Exercise both a full refresh and an OS event while SQLite is unavailable.
+    // Neither may reuse the old generation or hand its watcher to an unsaved scan.
+    let blocker = state.join("smd.sqlite-journal");
+    for (enabled, count) in [(false, 3), (true, 4)] {
+        s.monitor_status(s.epoch, Some(enabled)).unwrap();
+        fs::create_dir(&blocker).unwrap();
+        fs::write(root.join(format!("after-event-{count}")), b"latest").unwrap();
+        if enabled {
+            for _ in 0..100 {
+                if s.monitor.changed() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+            assert!(s.monitor.changed());
+        }
+        let prior = s.epoch;
+        let response = s.refresh_events(prior, false, 30, &flag).unwrap();
+        assert!(response["saveError"].is_string());
+        assert_eq!(response["watch"]["active"], false);
+        assert!(s.display_index(prior).is_err());
+        assert!(s.snapshot(s.epoch).is_err());
+        assert_eq!(s.display_index(s.epoch).unwrap().summary.files, count);
+        assert!(s.monitor_status(s.epoch, Some(true)).is_err());
+        fs::remove_dir(&blocker).unwrap();
+        s.refresh(false, 30, &flag, None).unwrap();
+        assert!(s.snapshot(s.epoch).is_ok());
+        assert!(s.read_only_index.is_none());
+    }
     s.clear();
     smd_engine::remember_root(&root).unwrap();
     let welcome = s.welcome().unwrap();

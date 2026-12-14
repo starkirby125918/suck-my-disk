@@ -165,6 +165,21 @@ mod tests {
             )
             .is_err()
         );
+        let mut read_only = Session {
+            read_only_index: Some(crate::tests::tree()),
+            epoch: 9,
+            ..Default::default()
+        };
+        assert!(read_only.display_index(9).is_ok());
+        assert!(
+            read_only
+                .request_close(
+                    Selection { epoch: 9, index: 1 },
+                    &AtomicBool::new(false),
+                    |_, _| panic!("No native prompt for an unsaved report")
+                )
+                .is_err()
+        );
     }
 
     #[test]

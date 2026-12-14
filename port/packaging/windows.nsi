@@ -21,6 +21,7 @@ ShowUninstDetails show
 !else
     !define COMPONENT "CLI"
     !define IMAGE "smd.exe"
+    !define ALIAS "suck-my-disk.exe"
 !endif
 !define TITLE "SuckMyDisk ${COMPONENT}"
 !define ID "io.github.starkirby125918.smd.${COMPONENT}"
@@ -45,6 +46,10 @@ VIAddVersionKey "LegalCopyright" "SuckMyDisk contributors. MIT License."
 !define MUI_LANGDLL_INFO "Language / 语言"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
+!ifdef GUI
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInstalledDirectory
+    !insertmacro MUI_PAGE_DIRECTORY
+!endif
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -60,13 +65,16 @@ LangString WrongOS ${LANG_ENGLISH} "This package requires x64 Windows."
 LangString WrongOS ${LANG_SIMPCHINESE} "此安装包需要 x64 Windows。"
 LangString Older ${LANG_ENGLISH} "A newer version is installed. Setup will keep it."
 LangString Older ${LANG_SIMPCHINESE} "已安装更新的版本，将保留现有程序。"
-LangString Failed ${LANG_ENGLISH} "Setup could not finish. Keep any backup folder in $LOCALAPPDATA\Programs\SuckMyDisk and check free space and permissions."
-LangString Failed ${LANG_SIMPCHINESE} "安装未完成。请保留 $LOCALAPPDATA\Programs\SuckMyDisk 中的备份目录，并检查可用空间与权限。"
+LangString Failed ${LANG_ENGLISH} "Setup could not finish. Keep any backup beside the installation folder and check free space and permissions."
+LangString Failed ${LANG_SIMPCHINESE} "安装未完成。请保留安装目录旁的备份，并检查可用空间与权限。"
 LangString RemoveFailed ${LANG_ENGLISH} "Uninstall could not finish. Your scan history and personal files have been left alone."
 LangString RemoveFailed ${LANG_SIMPCHINESE} "卸载未完成。扫描历史和个人文件均保留。"
 !ifdef GUI
 LangString Runtime ${LANG_ENGLISH} "Install Microsoft Edge WebView2 Runtime (Evergreen x64) first, then run setup again. You can obtain the offline installer from Microsoft. The CLI works without WebView2."
 LangString Runtime ${LANG_SIMPCHINESE} "请从微软获取 Microsoft Edge WebView2 Runtime（常青版 x64）离线安装包，安装运行时后重试。命令行版无需 WebView2。"
+!else
+LangString PathFailed ${LANG_ENGLISH} "The user PATH is too long, malformed, or unavailable. Setup cannot safely update it."
+LangString PathFailed ${LANG_SIMPCHINESE} "用户 PATH 过长、格式有误或无法访问。安装程序无法安全更新。"
 !endif
 
 Var Stage
@@ -79,6 +87,15 @@ Var LockHandle
 Var ManifestHash
 Var PreviousVersion
 Var PreviousHash
+Var ParentDir
+!ifdef GUI
+    Var Registered
+!else
+    Var PathOwner
+    Var NewOwner
+    Var PathLibrary
+    Var ApplyPath
+!endif
 
 !macro Fail Message Code
     SetErrorLevel ${Code}
@@ -89,6 +106,9 @@ Var PreviousHash
 ; Only empty directories and the exact files created by this component are removable.
 !macro RemovePayload Folder
     Delete "${Folder}\${IMAGE}"
+    !ifndef GUI
+        Delete "${Folder}\${ALIAS}"
+    !endif
     Delete "${Folder}\LICENSE.txt"
     Delete "${Folder}\Uninstall.exe"
     Delete "${Folder}\${CLAIM}"
@@ -100,15 +120,31 @@ Function ${Prefix}SafeDirectory
     Pop $0
     StrLen $1 "$0"
     ${If} $1 > 230
+    ${OrIf} $1 < 4
         Goto bad
     ${EndIf}
+    ; Only canonical drive-letter paths are valid. Reject network, device
+    ; and relative paths, dot components and alternate data streams.
+    StrCpy $2 "$0" 2 1
+    StrCmp $2 ":\" 0 bad
+    StrCpy $2 "$0" "" 2
+    System::Call 'shlwapi::StrPBrkW(w r2,w ":*?<>|/") p.r3'
+    StrCmp $3 0 0 bad
+    System::Call 'kernel32::GetFullPathNameW(w r0,i 1024,w .r2,p 0) i.r3'
+    StrCmp $3 $1 0 bad
+    StrCmpS $2 $0 0 bad
     ${GetRoot} "$0" $1
-    StrCmp $1 "" bad
+    StrLen $2 "$1"
+    StrCmp $2 2 0 bad
     System::Call 'kernel32::GetDriveTypeW(w "$1\") i.r2'
     StrCmp $2 3 0 bad
     loop:
         StrCmp $0 "$1" ok
         StrCmp $0 "" bad
+        StrCpy $2 "$0" 1 -1
+        StrCmp $2 "." bad
+        StrCmp $2 " " bad
+        StrCmp $2 "\" bad
         System::Call 'kernel32::GetFileAttributesW(w r0) i.r2 ?e'
         Pop $3
         ${If} $2 = -1
@@ -118,7 +154,7 @@ Function ${Prefix}SafeDirectory
                 Goto bad
             ${EndIf}
         ${Else}
-            IntOp $2 $2 & 0x410
+            IntOp $2 $2 & 0x441450
             StrCmp $2 16 0 bad
         ${EndIf}
         ${GetParent} "$0" $0
@@ -208,6 +244,30 @@ Function ${Prefix}CheckInstalled
     ${EndIf}
     System::Call 'kernel32::CloseHandle(p r0)'
     !insertmacro MatchFile "${Prefix}" "${IMAGE}" "$INSTDIR\${IMAGE}"
+    !ifndef GUI
+        ReadINIStr $PathOwner "$INSTDIR\${CLAIM}" "Package" "PathOwner"
+        StrCmp $PathOwner "" legacy
+        StrLen $0 $PathOwner
+        StrCmp $0 1 0 bad
+        System::Call 'shlwapi::StrPBrkW(w "$PathOwner",w "01234") p.r0'
+        StrCmp $0 0 bad
+        System::Call 'kernel32::CreateFileW(w "$INSTDIR\${ALIAS}",i 0xc0000000,i 0,p 0,i 3,i 0x00200000,p 0) p.r0'
+        ${If} $0 = -1
+            !insertmacro Fail Busy 32
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r0)'
+        !insertmacro MatchFile "${Prefix}" "${ALIAS}" "$INSTDIR\${ALIAS}"
+        Goto aliasDone
+        legacy:
+            ; 0.3 did not install an alias and never owned a PATH entry.
+            !if "${Prefix}" == "un."
+                Goto bad
+            !else
+                IfFileExists "$INSTDIR\${ALIAS}" bad
+                StrCpy $PathOwner 0
+            !endif
+        aliasDone:
+    !endif
     !insertmacro MatchFile "${Prefix}" "LICENSE.txt" "$INSTDIR\LICENSE.txt"
     !insertmacro MatchFile "${Prefix}" "Uninstall.exe" "$INSTDIR\Uninstall.exe"
     IfFileExists "$MenuLink" 0 done
@@ -233,14 +293,121 @@ FunctionEnd
 !macro InitPaths Prefix
     SetShellVarContext current
     SetRegView 64
-    ; Ignore /D and never use registry or command-line paths as write destinations.
-    StrCpy $INSTDIR "${BASE}\${COMPONENT}"
+    !ifdef GUI
+        ; A fresh GUI install may use the directory page or NSIS's final
+        ; /D= argument. Upgrades and uninstall always recheck the registration.
+        ReadRegStr $Registered HKCU "${REGKEY}" "InstallLocation"
+        ${If} $Registered != ""
+            StrCpy $INSTDIR "$Registered"
+        ${Else}
+            !if "${Prefix}" == "un."
+                !insertmacro Fail Unsafe 2
+            !endif
+        ${EndIf}
+    !else
+        ; The PATH entry always names the fixed per-user CLI directory.
+        StrCpy $INSTDIR "${BASE}\${COMPONENT}"
+        StrCpy $PathOwner 0
+    !endif
     StrCpy $MenuLink "$SMPROGRAMS\${TITLE}.lnk"
     Push "$INSTDIR"
     Call ${Prefix}SafeDirectory
+    ${GetParent} "$INSTDIR" $ParentDir
     Push "$SMPROGRAMS"
     Call ${Prefix}SafeDirectory
 !macroend
+
+!ifdef GUI
+Function SkipInstalledDirectory
+    StrCmp $Registered "" +2
+    Abort
+FunctionEnd
+
+; NSIS accepts a final, unquoted /D=... including spaces. Process launchers
+; such as PowerShell can quote the entire argument. Read both spellings before
+; NSIS sanitization so invalid input is rejected instead of redirected.
+Function InitialDirectory
+    System::Call 'kernel32::GetCommandLineW() p.r0'
+    System::Call 'kernel32::lstrlenW(p r0) i.r1'
+    ${If} $1 >= 1024
+        !insertmacro Fail Unsafe 2
+    ${EndIf}
+    System::Call 'shlwapi::StrStrW(p r0,w " /D=") p.r1'
+    ${If} $1 != 0
+        System::Call 'kernel32::lstrcpynW(w .r2,p r1,i 1024)'
+        StrCpy $INSTDIR $2 "" 4
+    ${Else}
+        StrCpy $2 ' $\"/D='
+        System::Call 'shlwapi::StrStrW(p r0,w r2) p.r1'
+        ${If} $1 != 0
+            System::Call 'kernel32::lstrcpynW(w .r2,p r1,i 1024)'
+            StrCpy $3 $2 1 -1
+            ${If} $3 != '"'
+                !insertmacro Fail Unsafe 2
+            ${EndIf}
+            StrCpy $INSTDIR $2 -1 5
+        ${EndIf}
+    ${EndIf}
+FunctionEnd
+!endif
+
+!ifndef GUI
+; Load only the embedded, hashed DLL in this process's private plugin folder.
+; Pin the file against writes/deletes until LoadLibraryExW has mapped it.
+!macro PreparePath Prefix Remove
+    StrCpy $9 -1
+    StrCpy $PathLibrary 0
+    InitPluginsDir
+    Push "$PLUGINSDIR"
+    Call ${Prefix}SafeDirectory
+    ClearErrors
+    SetOverwrite off
+    File "/oname=$PLUGINSDIR\smd-path.dll" "smd-path.dll"
+    SetOverwrite on
+    IfErrors pathError
+    System::Call 'kernel32::CreateFileW(w "$PLUGINSDIR\smd-path.dll",i 0x80000000,i 1,p 0,i 3,i 0x00200000,p 0) p.r9'
+    StrCmp $9 -1 pathError
+    Push "$PLUGINSDIR\smd-path.dll"
+    Call ${Prefix}HashFile
+    StrCmp $Fingerprint "${PATHHASH}" 0 pathError
+    ; LOAD_LIBRARY_SEARCH_SYSTEM32 for dependencies.
+    System::Call 'kernel32::LoadLibraryExW(w "$PLUGINSDIR\smd-path.dll",p 0,i 0x800) p.r0'
+    System::Call 'kernel32::CloseHandle(p r9)'
+    StrCpy $9 -1
+    StrCmp $0 0 pathError
+    StrCpy $PathLibrary $0
+    System::Call 'kernel32::GetProcAddress(p r0,m "PlanPath") p.r1'
+    System::Call 'kernel32::GetProcAddress(p r0,m "ApplyPath") p.r2'
+    StrCmp $1 0 pathError
+    StrCmp $2 0 pathError
+    StrCpy $ApplyPath $2
+    System::Call '::$1(w "$INSTDIR",i $PathOwner,i ${Remove}) i.r0'
+    StrCmp $0 -1 pathError
+    StrCpy $NewOwner $0
+    Goto pathReady
+    pathError:
+        ${If} $9 != -1
+            System::Call 'kernel32::CloseHandle(p r9)'
+        ${EndIf}
+        ${If} $PathLibrary != 0
+            System::Call 'kernel32::FreeLibrary(p $PathLibrary)'
+        ${EndIf}
+        !insertmacro Fail PathFailed 1603
+    pathReady:
+!macroend
+
+!macro UpdatePath Undo ErrorLabel
+    System::Call '::$ApplyPath(i ${Undo}) i.r0'
+    StrCmp $0 0 ${ErrorLabel}
+    ${If} $0 == 2
+        SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=2000
+    ${EndIf}
+!macroend
+
+!macro ReleasePath
+    System::Call 'kernel32::FreeLibrary(p $PathLibrary)'
+!macroend
+!endif
 
 !macro SingleInstance
     ; The OS closes this handle on exit, including on abort or a crash.
@@ -258,6 +425,9 @@ Function .onInit
     ${IfNot} ${IsNativeAMD64}
         !insertmacro Fail WrongOS 1633
     ${EndIf}
+    !ifdef GUI
+        Call InitialDirectory
+    !endif
     !insertmacro InitPaths ""
     !insertmacro SingleInstance
     !ifdef GUI
@@ -334,6 +504,9 @@ Section "Install"
             StrCmp $1 "." next
             StrCmp $1 ".." next
             StrCmp $1 "${IMAGE}" next
+            !ifndef GUI
+                StrCmp $1 "${ALIAS}" next
+            !endif
             StrCmp $1 "Uninstall.exe" next
             StrCmp $1 "LICENSE.txt" next
             StrCmp $1 "${CLAIM}" next
@@ -356,14 +529,22 @@ Section "Install"
         !insertmacro Fail Unsafe 2
 
     ready:
+        !ifndef GUI
+            !insertmacro PreparePath "" 0
+        !endif
         ClearErrors
-        CreateDirectory "${BASE}"
-        IfErrors fail
-        Push "${BASE}"
-        Call SafeDirectory
+        ; Stage and backup must be siblings of a custom GUI installation,
+        ; even on a different volume. Never remove a custom parent directory.
+        StrLen $0 $ParentDir
+        ${If} $0 > 2
+            CreateDirectory "$ParentDir"
+            IfErrors fail
+            Push "$ParentDir"
+            Call SafeDirectory
+        ${EndIf}
         System::Call 'kernel32::GetCurrentProcessId() i.r0'
-        StrCpy $Stage "${BASE}\.${COMPONENT}.new-$0"
-        StrCpy $Backup "${BASE}\.${COMPONENT}.old-$0"
+        StrCpy $Stage "$ParentDir\.${COMPONENT}.new-$0"
+        StrCpy $Backup "$ParentDir\.${COMPONENT}.old-$0"
         System::Call 'kernel32::CreateDirectoryW(w "$Stage",p 0) i.r0'
         StrCmp $0 0 fail
         ClearErrors
@@ -381,10 +562,20 @@ Section "Install"
         IfErrors stageFailed
         !insertmacro Record "${IMAGE}"
         StrCmp $Fingerprint "${APPHASH}" 0 stageFailed
+        !ifndef GUI
+            ; A second real PE works with both cmd.exe and PowerShell without
+            ; a launcher script, execution-policy changes or another process.
+            System::Call 'kernel32::CopyFileW(w "$Stage\${IMAGE}",w "$Stage\${ALIAS}",i 1) i.r0'
+            StrCmp $0 0 stageFailed
+            !insertmacro Record "${ALIAS}"
+            StrCmp $Fingerprint "${APPHASH}" 0 stageFailed
+            WriteINIStr "$Stage\${CLAIM}" "Package" "PathOwner" "$NewOwner"
+            IfErrors stageFailed
+        !endif
         !insertmacro Record "LICENSE.txt"
         StrCmp $Fingerprint "${LICENSEHASH}" 0 stageFailed
         !insertmacro Record "Uninstall.exe"
-        SetOutPath "${BASE}"
+        SetOutPath "$TEMP"
 
         ${If} $Upgrade == 1
             Call CheckInstalled
@@ -395,7 +586,9 @@ Section "Install"
         ClearErrors
         Rename "$Stage" "$INSTDIR"
         IfErrors restore
-        SetOutPath "$INSTDIR"
+        ; Set the link's working directory without changing the installer's
+        ; current directory. A Shell helper inheriting it can block rollback.
+        StrCpy $OUTDIR "$INSTDIR"
         ${If} $Upgrade == 1
             IfFileExists "$MenuLink" retained
         ${EndIf}
@@ -403,7 +596,7 @@ Section "Install"
         !ifdef GUI
             CreateShortcut "$INSTDIR\start.new.lnk" "$INSTDIR\${IMAGE}"
         !else
-            ; The prompt stays open in this directory. No changes to PATH.
+            ; The shortcut works even before a new terminal picks up PATH.
             CreateShortcut "$INSTDIR\start.new.lnk" "$SYSDIR\cmd.exe" '/D /K .\smd.exe --help' "$INSTDIR\${IMAGE}"
         !endif
         IfErrors rollback
@@ -434,6 +627,12 @@ Section "Install"
         IfErrors rollback
         WriteRegStr HKCU "${REGKEY}" "ManifestSHA256" "$ManifestHash"
         IfErrors rollback
+        !ifndef GUI
+            ; Last fallible commit step. A concurrent PATH edit aborts the
+            ; operation and restores the previous package and registration.
+            !insertmacro UpdatePath 0 rollback
+            !insertmacro ReleasePath
+        !endif
         ${If} $Upgrade == 1
             !insertmacro RemovePayload "$Backup"
             RMDir "$Backup"
@@ -441,7 +640,7 @@ Section "Install"
         Goto done
 
     rollback:
-        SetOutPath "${BASE}"
+        SetOutPath "$TEMP"
         ${If} $NewLink == 1
             Delete "$MenuLink"
         ${EndIf}
@@ -451,9 +650,16 @@ Section "Install"
             WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "$PreviousVersion"
             WriteRegStr HKCU "${REGKEY}" "ManifestSHA256" "$PreviousHash"
         ${EndIf}
+        ; A Shell helper can still have the link open briefly.
+        StrCpy $0 20
+    rollbackRename:
         ClearErrors
         Rename "$INSTDIR" "$Stage"
-        IfErrors fail
+        IfErrors 0 restore
+        IntOp $0 $0 - 1
+        StrCmp $0 0 fail
+        Sleep 100
+        Goto rollbackRename
     restore:
         ${If} $Upgrade == 1
             ClearErrors
@@ -461,11 +667,14 @@ Section "Install"
             IfErrors fail
         ${EndIf}
     stageFailed:
-        SetOutPath "${BASE}"
+        SetOutPath "$TEMP"
         Delete "$Stage\start.new.lnk"
         !insertmacro RemovePayload "$Stage"
         RMDir "$Stage"
     fail:
+        !ifndef GUI
+            !insertmacro ReleasePath
+        !endif
         !insertmacro Fail Failed 1603
     done:
 SectionEnd
@@ -473,6 +682,10 @@ SectionEnd
 Section "Uninstall"
     !insertmacro InitPaths "un."
     Call un.CheckInstalled
+    !ifndef GUI
+        !insertmacro PreparePath "un." 1
+        !insertmacro UpdatePath 0 pathConflict
+    !endif
     SetOutPath "$TEMP"
     ClearErrors
     !insertmacro RemovePayload "$INSTDIR"
@@ -483,9 +696,17 @@ Section "Uninstall"
     unreg:
         !insertmacro Unregister
         RMDir "$INSTDIR"
-        RMDir "${BASE}"
+        !ifndef GUI
+            !insertmacro ReleasePath
+            RMDir "${BASE}"
+        !endif
         Goto done
     removeError:
+        !ifndef GUI
+            !insertmacro UpdatePath 1 pathConflict
+            pathConflict:
+            !insertmacro ReleasePath
+        !endif
         !insertmacro Fail RemoveFailed 1603
     done:
 SectionEnd

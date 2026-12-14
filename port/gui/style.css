@@ -142,6 +142,8 @@ header { border-bottom: 1px solid var(--line); }
 header .path { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 #alert { display: flex; align-items: center; margin: 10px var(--inset); color: var(--bad); max-height: 100px; overflow: auto; }
 #stale { margin: 10px var(--inset) 0; }
+.save-error { font-size: 13px; margin-top: 4px; }
+.save-error .path { max-height: 12vh; overflow: auto; }
 #scroll { overflow: auto; flex: 1; }
 article { max-width: 1160px; margin: 0 auto; padding: var(--inset); }
 #selection { border-top: 1px solid var(--line); box-shadow: 0 -4px 18px #11224406; }

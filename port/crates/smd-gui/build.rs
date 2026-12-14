@@ -24,6 +24,41 @@ fn main() {
         "restore_entry",
         "request_close",
     ]);
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("build desktop resources and permissions");
+    // Tauri 2.8 links its default manifest into every test executable too.
+    // Both need Common Controls v6. Only the actual GUI may request elevation.
+    let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+    println!("cargo:rerun-if-changed=windows.manifest");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        for (name, level) in [
+            ("desktop", "requireAdministrator"),
+            ("harness", "asInvoker"),
+        ] {
+            let xml = include_str!("windows.manifest").replace("requireAdministrator", level);
+            let resource = dir.join(format!("{name}.rc"));
+            let manifest_path = dir.join(format!("{name}.manifest"));
+            std::fs::write(&manifest_path, xml).unwrap();
+            std::fs::write(
+                &resource,
+                format!(
+                    "1 24 \"{}\"\n",
+                    manifest_path.display().to_string().replace('\\', "/")
+                ),
+            )
+            .unwrap();
+            if name == "desktop" {
+                embed_resource::compile_for(&resource, ["smd-gui"], embed_resource::NONE)
+            } else {
+                embed_resource::compile_for_tests(&resource, embed_resource::NONE)
+            }
+            .manifest_required()
+            .expect("embed Windows execution level");
+        }
+    }
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .windows_attributes(windows)
+            .app_manifest(manifest),
+    )
+    .expect("build desktop resources and permissions");
 }

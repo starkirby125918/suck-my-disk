@@ -104,7 +104,8 @@ function renderFrame() {
   if (data) {
     const types = data.external ? ["project", "media"] : Disk.kinds;
     nav.push(div("section", L("分类", "Categories")), ...types.map(navButton));
-    nav.push(div("section", L("透视", "Explore")), ...["map", "history"].map(navButton));
+    nav.push(div("section", L("透视", "Explore")), navButton("map"));
+    if (!readOnly()) nav.push(navButton("history"));
   }
   nav.push(navButton("journal"), navButton("disks"));
   byId("nav").replaceChildren(...nav);
@@ -133,7 +134,7 @@ function message(symbol, heading, description, ...actions) {
 
 function welcome() {
   if (ui.retry) return message("refresh", L("扫描未完成", "Scan unavailable"),
-    L("请检查文件夹的访问权限，重试或选择其他文件夹。", "Check folder access or choose a different folder."),
+    L("请重试，或选择其他文件夹。", "Try again or choose a different folder."),
     btn(L("重新扫描", "Rescan"), () => scan("scan"), "primary"),
     btn(L("选择文件夹", "Choose folder"), () => scan("choose_folder")));
   function location(symbol, label, description, open) {
@@ -198,7 +199,7 @@ function overview() {
   ] : [["rest", L("已用", "Used"), used]];
   segments.push(["free", L("可用", "Free"), free]);
   const view = div("stack", headline, usageBar(segments, total));
-  if (ui.auto && !ui.demo && !external) view.append(hint(watchLabel()));
+  if (ui.auto && !ui.demo && !external && !readOnly()) view.append(hint(watchLabel()));
   if (partial) view.append(div("warning", L("部分结果", "Partial results"), " · ",
     count(summary.skipped), L(" 项跳过", " skipped"), " · ", count(summary.errors), L(" 个错误", " errors")));
   if (external) view.append(hint(L("整卷模式仅识别项目和作品。", "Whole-volume mode recognizes projects and media.")));
@@ -216,15 +217,22 @@ function overview() {
   }
   view.append(totals);
   if (!+summary.files && !+summary.directories && !partial) view.append(hint(L("空文件夹", "Empty folder")));
-  view.append(div("review row spread", div("grow", elt("h2", "", selectedLabel()), selectionHint()),
-    ui.picked.size ? previewButton() : btn(L("查看空间地图", "Explore disk map"), () => navigate("map"), "primary")));
+  const review = readOnly()
+    ? div("grow", elt("h2", "", L("只读报告", "Read-only report")),
+      hint(L("可浏览分类和空间地图。保存成功后才能清理。", "Explore categories and the disk map. Rescan successfully to enable cleanup.")))
+    : div("grow", elt("h2", "", selectedLabel()), selectionHint());
+  view.append(div("review row spread", review,
+    !readOnly() && ui.picked.size ? previewButton() : btn(L("查看空间地图", "Explore disk map"), () => navigate("map"), "primary")));
   const cards = div("cards");
   for (const [key, things] of groups) {
     if (external && !["project", "media"].includes(key)) continue;
-    const actions = things.flatMap(t => t.items).filter(Disk.selectable);
     const b = btn(div("row", icon(key, key), text(title(key), "grow"), icon("next")), () => navigate(key), "card");
-    b.append(amount(Disk.sum(things, "bytes")), hint(L(things.length + " 组 · " + actions.length + " 项可选",
-      things.length + (things.length === 1 ? " group · " : " groups · ") + actions.length + " selectable")));
+    let label = L(things.length + " 组", things.length + (things.length === 1 ? " group" : " groups"));
+    if (!readOnly()) {
+      const actions = things.flatMap(t => t.items).filter(Disk.selectable);
+      label += " · " + actions.length + L(" 项可选", " selectable");
+    }
+    b.append(amount(Disk.sum(things, "bytes")), hint(label));
     cards.append(b);
   }
   view.append(cards, hint(L(
@@ -252,8 +260,9 @@ function actionDetails(action) {
 }
 
 function itemView(item, review = false) {
-  const allowed = Disk.selectable(item);
-  const badge = text(actionLabel(item), "pill " + (!allowed ? "" : Disk.trashOnly(item.action) ? "safe" : "danger"));
+  const allowed = !readOnly() && Disk.selectable(item);
+  const badge = text(readOnly() ? L("只读", "Read-only") : actionLabel(item),
+    "pill " + (!allowed ? "" : Disk.trashOnly(item.action) ? "safe" : "danger"));
   const info = div("grow", div("row wrap", elt("strong", "", item.label), badge), hint(item.reason));
   if (item.path) info.append(pathText(item.path));
   if (item.restore) info.append(hint(L("恢复方式 · ", "Recovery · ") + item.restore));
@@ -270,7 +279,10 @@ function itemView(item, review = false) {
     box.type = "checkbox";
     box.checked = ui.picked.has(item.id);
     box.setAttribute("aria-label", item.label);
-    if (canRequestExit(item)) {
+    if (ui.windows && !ui.demo && ui.page === "project" && item.restore) {
+      info.append(hint(L("管理员模式不会关闭占用程序。请保存工作并手动退出相关程序。",
+        "In administrator mode, save your work and close any programs using this folder yourself.")));
+    } else if (canRequestExit(item)) {
       const control = div("close-program",
         hint(L("仅可请求此目录内可核实的独立程序退出。请先保存工作。退出后不会自动清理。",
           "Only verified executables in this folder can be asked to exit. Save your work first. No cleanup runs automatically.")),
@@ -280,6 +292,7 @@ function itemView(item, review = false) {
       box.showExit();
     }
     box.onchange = () => {
+      if (readOnly() || ui.data?.items.get(item.id) !== item) return;
       Disk.select(ui.data.items, ui.picked, item, box.checked);
       ui.manual = true;
       refreshChecks();
@@ -375,14 +388,14 @@ function selectionHint() {
 function previewButton() {
   const b = btn(L("预演清理", "Review cleanup"), preview, "primary");
   b.dataset.preview = "1";
-  b.disabled = ui.stale;
+  b.disabled = ui.stale || readOnly();
   return b;
 }
 
 function renderSelection() {
   const bar = byId("selection");
-  bar.hidden = !ui.data || !(Disk.kinds.includes(ui.page) || ui.page === "map");
-  if (bar.hidden) return;
+  bar.hidden = !ui.data || readOnly() || !(Disk.kinds.includes(ui.page) || ui.page === "map");
+  if (bar.hidden) return bar.replaceChildren();
   const review = previewButton();
   review.disabled = !ui.picked.size || ui.stale;
   bar.replaceChildren(div("grow", elt("strong", "", selectedLabel()), ui.picked.size ? selectionHint() : null),
@@ -560,6 +573,7 @@ function disks() {
 }
 
 function watchLabel() {
+  if (readOnly()) return L("只读模式下已暂停监听。", "Watching is paused in read-only mode.");
   if (ui.stale) return L("等待重新扫描", "Awaiting rescan");
   if (ui.manual) return L("手动选择期间已暂停刷新", "Refresh paused for your selection");
   if (!ui.monitoring?.active) return L("定时重扫 · 每分钟", "Periodic rescan · Every minute");
@@ -569,10 +583,11 @@ function watchLabel() {
 
 function settings() {
   const view = div("stack", elt("h2", "", L("外观与语言", "Appearance & language")));
-  function choice(name, values, selected, apply) {
+  function choice(name, values, selected, apply, disabled = false) {
     const buttons = div("row wrap");
     for (const [id, label] of values) {
       const b = btn(label, () => apply(id));
+      b.disabled = disabled;
       b.setAttribute("aria-pressed", String(selected === id));
       buttons.append(b);
     }
@@ -589,7 +604,7 @@ function settings() {
   }
   view.append(elt("h2", "", L("扫描", "Scanning")),
     choice(L("项目休眠天数", "Idle days for projects"), [7, 30, 60, 90].map(n => [n, n]), ui.days, setDays),
-    choice(L("监听并刷新", "Watch for changes"), [[false, L("关闭", "Off")], [true, L("开启", "On")]], ui.auto, setAuto),
+    choice(L("监听并刷新", "Watch for changes"), [[false, L("关闭", "Off")], [true, L("开启", "On")]], ui.auto, setAuto, readOnly()),
     hint(L("概览空闲时，文件夹有变化自动重扫，每分钟复扫。手动选择、预演和整卷模式暂停自动重扫。更改语言或天数会刷新报告。",
       "Idle Overview refreshes on changes and every minute. Manual picks, previews and whole-volume scans pause auto-refresh. Language or idle-day changes refresh the report.")));
   if (ui.auto && ui.data && !ui.data.external) view.append(hint(watchLabel()));

@@ -21,7 +21,7 @@
 
 ---
 
-**Windows and Linux · `0.3.0-beta.1`** — [Install the desktop app or standalone CLI](port/README.md). Windows has separate per-user installers. Linux servers can scan, review cleanups and restore eligible items without a desktop. Try `smd-gui --demo` with synthetic data. **Confirmed cleanup can change files or permanently erase selected records.** This beta is unsigned and has [known differences](docs/test-parity.md). The release badge, screenshots and installation instructions below describe macOS.
+**Windows and Linux · `0.4.0-beta.1`** — [Install the desktop app or standalone CLI](port/README.md). Windows CLI setup adds `smd` and `suck-my-disk` to the user PATH. Windows GUI setup offers a folder choice. Launching the GUI requires administrator approval. Linux servers can scan, review cleanups and restore eligible items without a desktop. Try `smd-gui --demo` with synthetic data. **Confirmed cleanup can change files or permanently erase selected records.** This beta is unsigned and has [known differences](docs/test-parity.md). The release badge, screenshots and installation instructions below describe macOS.
 
 Disks of people who build things with AI fill up fast: `node_modules` and `.venv`
 in every experiment, Rust `target` folders, thousands of rendered video frames,
