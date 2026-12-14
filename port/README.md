@@ -1,14 +1,14 @@
 # Windows and Linux · 0.5.0-beta.2
 
-**English** · [简体中文](README.zh-CN.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
+**English** · [简体中文](README.zh-CN.md) · [Developer handoff](../docs/HANDOFF.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
 
 **Start with `smd-gui --demo` to explore synthetic data, or `smd things --root . --json` to inspect the current directory.** This fork shares one Rust engine between a standalone command line and a Tauri desktop app. The macOS app has its own implementation and release cycle.
 
 **This beta can change data.** Scans and previews save local state. Execution can move files to the Trash, run a cache tool or permanently erase browser records. Use a test account and a disposable directory first. Keep backups of anything you cannot recreate. See the [test comparison](../docs/test-parity.md) for remaining differences from macOS.
 
-## Run a local build
+## Download and try it
 
-The local x86-64 beta is unpublished. The update manifest carries an Ed25519 signature. Windows executables do not carry Authenticode signatures. Extract each portable archive into its own empty directory and run the examples there. The Windows GUI requires administrator privileges at launch.
+Download [0.5.0-beta.2 from GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases/tag/port-v0.5.0-beta.2). The update manifest carries an Ed25519 signature. Windows executables do not carry Authenticode signatures. Extract each portable archive into its own empty directory and run the examples there. The Windows GUI requires administrator privileges at launch.
 
 | Target | Package | Requirements |
 |---|---|---|

@@ -1,16 +1,16 @@
 # Windows 与 Linux · 0.5.0-beta.2
 
-[English](README.md) · **简体中文** · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
+[English](README.md) · **简体中文** · [开发交接](../docs/HANDOFF.zh-CN.md) · [移植计划](../docs/porting-plan.zh-CN.md) · [测试对照](../docs/test-parity.zh-CN.md)
 
 **用 `smd-gui --demo` 查看合成数据，或用 `smd things --root . --json` 查看当前目录的报告。** 本分支的独立命令行和 Tauri 桌面程序共用 Rust 引擎。macOS 版保留独立实现与发布流程。
 
 **本版可以实际改动数据。** 扫描与预演会保存本地状态。确认执行后，程序可能把文件移入回收站、运行缓存清理工具或永久清除浏览器记录。首次试用请用测试账号和临时目录，先备份无法重建的内容。与 macOS 版的差异详见[测试对照](../docs/test-parity.zh-CN.md)。
 
-## 试用本地构建包
+## 下载与试用
 
-本地 x86-64 测试版尚未发布。更新清单使用 Ed25519 签名，Windows 文件未做 Authenticode 签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。Windows 图形版启动需要管理员权限。
+从 [GitHub 预发布页下载 0.5.0-beta.2](https://github.com/starkirby125918/suck-my-disk/releases/tag/port-v0.5.0-beta.2)。更新清单使用 Ed25519 签名，Windows 文件未做 Authenticode 签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。Windows 图形版启动需要管理员权限。
 
-| 目标 | 本地构建包 | 运行条件 |
+| 目标 | 发布文件 | 运行条件 |
 |---|---|---|
 | Windows 便携版 | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
 | Windows 命令行安装器 | `smd-cli-0.5.0-beta.2-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
