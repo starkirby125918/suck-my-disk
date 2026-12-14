@@ -15,28 +15,47 @@ fn random_key() -> SigningKey {
 }
 
 // Minimal headers for the architecture checks. Never executable test code.
-fn pe() -> Vec<u8> {
-    let mut data = vec![0; 128];
+fn pe(name: &str) -> Vec<u8> {
+    let mut data = vec![0; 368];
     data[..2].copy_from_slice(b"MZ");
     data[60..64].copy_from_slice(&64u32.to_le_bytes());
     data[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    data[70] = 1;
+    data[84] = 240;
+    data[86] = 2;
+    data[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+    data[104] = 1;
+    data[156] = if name == "smd-gui.exe" { 2 } else { 3 };
+    data.extend_from_slice(b"9.8.7");
     data
 }
 
 fn elf() -> Vec<u8> {
-    let mut data = vec![0; 64];
-    data[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    let mut data = vec![0; 120];
+    data[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    data[16] = 3;
     data[18] = 0x3e;
+    data[20] = 1;
+    data[24] = 1;
+    data[32] = 64;
+    data[52] = 64;
+    data[54] = 56;
+    data[56] = 1;
+    data.extend_from_slice(b"9.8.7");
     data
 }
 
 fn zip_files(names: &[&str]) -> Vec<u8> {
+    zip_data(names, pe)
+}
+
+fn zip_data(names: &[&str], data: impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for name in names {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         writer.start_file(*name, options).unwrap();
-        writer.write_all(&pe()).unwrap();
+        writer.write_all(&data(name)).unwrap();
     }
     writer.finish().unwrap().into_inner()
 }
@@ -129,6 +148,91 @@ impl Fixture {
     }
     fn dest(&self) -> PathBuf {
         self.home.path().join("verified release")
+    }
+}
+
+#[test]
+fn review_binds_the_exact_signed_manifest_even_when_displayed_fields_match() {
+    let mut f = Fixture::new();
+    let reviewed = f.check().unwrap();
+    f.manifest.published -= 1;
+    f.sign();
+    let new = f.check().unwrap();
+    assert_eq!(
+        serde_json::to_vec(&reviewed).unwrap(),
+        serde_json::to_vec(&new).unwrap()
+    );
+    assert_ne!(reviewed, new);
+    assert!(stage_checked(&f.bundle, Some(&f.public), false, &f.dest(), &reviewed).is_err());
+    assert!(!f.dest().exists());
+}
+
+#[test]
+fn preflight_is_read_only_and_drafts_require_separate_signing() {
+    let f = Fixture::new();
+    let list = f.bundle.join("SHA256SUMS");
+    let portable = fs::read_to_string(&list).unwrap();
+    let mut all = portable.clone();
+    for kind in ["cli", "gui"] {
+        for name in [
+            format!("smd-{kind}_9.8.7_amd64.deb"),
+            format!("smd-{kind}-9.8.7-windows-x64-setup.exe"),
+        ] {
+            all.push_str(&format!("{}  {name}\n", "ab".repeat(32)));
+        }
+    }
+    fs::write(&list, &all).unwrap();
+    // The signed updater must not adopt the more permissive input list.
+    assert!(checksums(all.as_bytes()).is_err());
+    let checked = preflight::prepare(&f.bundle, None, "9.8.7").unwrap();
+    assert_eq!(checked.portable_sha256.len(), 3);
+    assert!(!checked.unsigned_draft_written);
+    let dir = f.dest();
+    assert!(!dir.exists());
+    assert!(preflight::prepare(&f.bundle, Some(&dir), "9.8.7-beta.1").is_err());
+    assert!(preflight::prepare(&f.bundle, Some(&dir), "9.8.8").is_err());
+    assert!(!dir.exists());
+    let draft = preflight::prepare(&f.bundle, Some(&dir), "9.8.7").unwrap();
+    assert!(draft.unsigned_draft_written);
+    assert_eq!(fs::read_to_string(&list).unwrap(), all);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+    assert!(!dir.join("release.json.sig").exists());
+    assert!(check(&dir, Some(&f.public), false).is_err());
+    assert!(preflight::prepare(&f.bundle, Some(&dir), "9.8.7").is_err());
+    let body = fs::read(dir.join("release.json")).unwrap();
+    let manifest: Manifest = serde_json::from_slice(&body).unwrap();
+    assert_eq!(manifest.expires - manifest.published, 30 * 86400);
+    assert_eq!(manifest.assets.len(), 3);
+    let sig = f.key.sign(&body);
+    fs::write(dir.join("release.json.sig"), hex::encode(sig.to_bytes())).unwrap();
+    for gui in [true, false] {
+        let verified = check(&dir, Some(&f.public), gui).unwrap();
+        assert_eq!(verified.sha256, checked.portable_sha256[&verified.archive]);
+    }
+}
+
+#[test]
+fn preflight_refuses_bad_inputs_on_any_platform_and_leaves_no_draft() {
+    let f = Fixture::new();
+    let list = f.bundle.join("SHA256SUMS");
+    let sums = fs::read_to_string(&list).unwrap();
+    for invalid in [
+        format!("{sums}{sums}"),
+        format!("{sums}{}  ../unexpected.exe\n", "aa".repeat(32)),
+        sums.lines().skip(1).collect::<Vec<_>>().join("\n"),
+    ] {
+        fs::write(&list, invalid).unwrap();
+        assert!(preflight::prepare(&f.bundle, Some(&f.dest()), "9.8.7").is_err());
+        assert!(!f.dest().exists());
+    }
+    fs::write(&list, &sums).unwrap();
+    for name in [WINDOWS, LINUX, LINUX_GUI] {
+        let path = f.bundle.join(name);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, b"changed").unwrap();
+        assert!(preflight::prepare(&f.bundle, Some(&f.dest()), "9.8.7").is_err());
+        assert!(!f.dest().exists());
+        fs::write(&path, original).unwrap();
     }
 }
 
@@ -271,7 +375,7 @@ fn archives_reject_links_unknown_names_duplicates_and_wrong_architectures() {
         .add_symlink("smd.exe", "../other.exe", options)
         .unwrap();
     writer.start_file("smd-gui.exe", options).unwrap();
-    writer.write_all(&pe()).unwrap();
+    writer.write_all(&pe("smd-gui.exe")).unwrap();
     assert!(archive::inspect(WINDOWS, &writer.finish().unwrap().into_inner()).is_err());
     let mut wrong = elf();
     wrong[18] = 0xb7;
@@ -284,6 +388,50 @@ fn archives_reject_links_unknown_names_duplicates_and_wrong_architectures() {
         .unwrap();
     let compressed = package.into_inner().unwrap().finish().unwrap();
     assert!(archive::inspect(LINUX, &compressed).is_err());
+}
+
+#[test]
+fn zip_rejects_duplicate_names_and_disagreement_between_local_and_directory_headers() {
+    let bytes = zip_files(&["smd.exe", "smd-gui.exe", "LICENSE"]);
+    let entries = bytes
+        .windows(7)
+        .enumerate()
+        .filter_map(|(i, w)| (w == b"LICENSE").then_some(i))
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 2);
+    for changes in [1, 2] {
+        let mut modified = bytes.clone();
+        for &pos in entries.iter().take(changes) {
+            modified[pos..pos + 7].copy_from_slice(b"smd.exe");
+        }
+        assert!(archive::inspect(WINDOWS, &modified).is_err());
+    }
+}
+
+#[test]
+fn architecture_magic_alone_does_not_authorize_truncated_or_non_executable_images() {
+    for index in [70, 84, 86, 88, 104, 156] {
+        let archive = zip_data(&["smd.exe", "smd-gui.exe"], |name| {
+            let mut image = pe(name);
+            image[index] = 0;
+            image
+        });
+        assert!(archive::inspect(WINDOWS, &archive).is_err());
+    }
+    let short = zip_data(&["smd.exe", "smd-gui.exe"], |name| pe(name)[..70].to_vec());
+    assert!(archive::inspect(WINDOWS, &short).is_err());
+    for index in [6, 16, 20, 24, 32, 52, 54, 56] {
+        let mut bytes = elf();
+        bytes[index] = 0;
+        let mut package = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        package
+            .append_data(&mut header, "smd", bytes.as_slice())
+            .unwrap();
+        let compressed = package.into_inner().unwrap().finish().unwrap();
+        assert!(archive::inspect(LINUX, &compressed).is_err());
+    }
 }
 
 #[test]

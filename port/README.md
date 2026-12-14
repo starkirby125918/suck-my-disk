@@ -139,6 +139,8 @@ smd update --check ./bundle --json
 smd update --check ./bundle --stage ./next-version --json
 ```
 
+Maintainers can run `cargo run --locked --release -p smd-engine --example update_preflight -- <release-directory>` from `port/` to check all three portable archives against the distribution checksums, version markers, executable headers and layout. Check the four installers separately. This offline check never signs or runs payloads. Only a stable build accepts `--draft <new-directory>` to prepare a separate unsigned 30-day update manifest for review. Staging rechecks the entire signed manifest, including the other platforms' entries.
+
 ## Build from source
 
 Start in `port/` with Rust edition 2024 and a C/C++ toolchain for bundled SQLite. On Windows use the MSVC toolchain and Windows SDK. On Linux install a compiler, linker and build tools. The default Cargo workspace selection excludes the GUI.

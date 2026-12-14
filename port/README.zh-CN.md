@@ -139,6 +139,8 @@ smd update --check ./bundle --json
 smd update --check ./bundle --stage ./next-version --json
 ```
 
+维护者可在 `port/` 中运行 `cargo run --locked --release -p smd-engine --example update_preflight -- <发布目录>`，按总校验表检查三个便携包的摘要、版本标记、可执行文件头和包内结构。四个安装包需另验。预检离线运行，不签名、不执行包内程序。只有稳定版可追加 `--draft <新目录>`，生成供审核的独立更新清单草稿，未签名且有效期 30 天。暂存时会复核完整签名清单，含其他平台的条目。
+
 ## 从源码构建
 
 从仓库的 `port/` 开始，准备支持 Rust 2024 edition 的工具链，并为内置 SQLite 准备 C/C++ 编译环境。Windows 使用 MSVC 工具链及 Windows SDK。Linux 安装编译器、链接器和构建工具。Cargo 默认 workspace 成员不含 GUI。

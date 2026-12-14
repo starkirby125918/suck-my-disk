@@ -160,6 +160,32 @@ fn publish_verified(
     update: CheckedUpdate,
     files: Files,
 ) -> Result<StagedUpdate, String> {
+    let Published {
+        directory,
+        identity,
+        digests,
+    } = publish_files(bundle, destination, files)?;
+    Ok(StagedUpdate {
+        update,
+        directory,
+        identity,
+        digests,
+    })
+}
+
+pub(super) struct Published {
+    directory: PathBuf,
+    identity: (String, u128),
+    digests: BTreeMap<String, String>,
+}
+
+// The draft builder and signed staging share the same no-overwrite publication.
+// Only signed staging may produce a StagedUpdate.
+pub(super) fn publish_files(
+    bundle: &Path,
+    destination: &Path,
+    files: Files,
+) -> Result<Published, String> {
     let directory = std::path::absolute(destination).map_err(io_error)?;
     let parent = directory.parent().ok_or("Missing staging parent")?;
     let name = directory
@@ -210,8 +236,7 @@ fn publish_verified(
     publish(stage.path(), &target).map_err(io_error)?;
     // The temporary path no longer names our files. Never remove a replacement.
     let _ = stage.keep();
-    Ok(StagedUpdate {
-        update,
+    Ok(Published {
         directory,
         identity,
         digests,

@@ -258,6 +258,24 @@ fn external_disk_projects_and_hidden_tools() {
         result[0].path.as_deref().map(Path::new),
         Some(f.path("work/demo").as_path())
     );
+    assert!(!result[0].items[0].preselected);
+    age(
+        &mut index,
+        time::OffsetDateTime::now_utc().unix_timestamp() - 120 * DAY,
+    );
+    let dormant = recognize(&index, 30, false, true);
+    assert_eq!(dormant.len(), 1);
+    assert_eq!(dormant[0].path, result[0].path);
+    assert!(dormant[0].items[0].preselected);
+    assert_eq!(dormant[0].items[0].restore.as_deref(), Some("bun install"));
+    entry(&mut index, "work/demo/node_modules").incomplete = true;
+    let partial = recognize(&index, 30, false, true);
+    assert!(
+        partial
+            .iter()
+            .flat_map(|t| &t.items)
+            .all(|i| !i.preselected)
+    );
 }
 
 #[test]

@@ -4,20 +4,46 @@ use super::*;
 use flate2::bufread::GzDecoder;
 use std::io::Cursor;
 
-fn executable(name: &str, data: &[u8]) -> bool {
+fn field<const N: usize>(data: &[u8], offset: usize) -> Option<[u8; N]> {
+    data.get(offset..)?.get(..N)?.try_into().ok()
+}
+
+// Static format sanity checks, not an attempt to load or run a program.
+fn executable(name: &str, data: &[u8]) -> Option<bool> {
     if name.ends_with(".exe") {
-        let Some(offset) = data.get(60..64) else {
-            return false;
-        };
-        let start = u32::from_le_bytes(offset.try_into().expect("four-byte offset")) as usize;
-        data.starts_with(b"MZ")
-            && start >= 64
-            && data
-                .get(start..)
-                .is_some_and(|p| p.starts_with(b"PE\0\0\x64\x86"))
-    } else {
-        data.starts_with(b"\x7fELF\x02\x01") && data.get(18..20) == Some(&[0x3e, 0])
+        let start = u32::from_le_bytes(field(data, 60)?) as usize;
+        let pe = data.get(start..)?;
+        let sections = u16::from_le_bytes(field(pe, 6)?) as usize;
+        let optional = u16::from_le_bytes(field(pe, 20)?) as usize;
+        let flags = u16::from_le_bytes(field(pe, 22)?);
+        let subsystem = u16::from_le_bytes(field(pe, 24 + 68)?);
+        return Some(
+            data.starts_with(b"MZ")
+                && start >= 64
+                && pe.starts_with(b"PE\0\0\x64\x86")
+                && (1..=96).contains(&sections)
+                && flags & 0x2002 == 2 // executable, not a DLL
+                && optional >= 112
+                && pe.len() >= 24 + optional + 40 * sections
+                && u16::from_le_bytes(field(pe, 24)?) == 0x20b // PE32+
+                && u32::from_le_bytes(field(pe, 24 + 16)?) != 0
+                && subsystem == if name == "smd.exe" { 3 } else { 2 },
+        );
     }
+    let offset = u64::from_le_bytes(field(data, 32)?);
+    let count = u16::from_le_bytes(field(data, 56)?);
+    Some(
+        data.starts_with(b"\x7fELF\x02\x01\x01")
+            && matches!(u16::from_le_bytes(field(data, 16)?), 2 | 3) // ET_EXEC or PIE
+            && u16::from_le_bytes(field(data, 18)?) == 0x3e
+            && u32::from_le_bytes(field(data, 20)?) == 1
+            && u64::from_le_bytes(field(data, 24)?) != 0
+            && u16::from_le_bytes(field(data, 52)?) == 64
+            && u16::from_le_bytes(field(data, 54)?) == 56
+            && count > 0
+            && offset >= 64
+            && offset.checked_add(56 * u64::from(count))? <= data.len() as u64,
+    )
 }
 
 struct Contents {
@@ -41,7 +67,7 @@ impl Contents {
             .take(size + 1)
             .read_to_end(&mut data)
             .map_err(io_error)?;
-        if data.len() as u64 != size || (binary && !executable(name, &data)) {
+        if data.len() as u64 != size || (binary && executable(name, &data) != Some(true)) {
             return Err("Wrong executable format, architecture or length".into());
         }
         self.left -= size;
@@ -55,6 +81,11 @@ impl Contents {
         if archive.len() > 5 || archive.offset() != 0 {
             return Err("Unexpected ZIP layout".into());
         }
+        // Also reject duplicates hidden by the central-directory name map,
+        // unlisted local entries, mismatched headers and overlapping ranges.
+        archive
+            .validate_header_consistency()
+            .map_err(|_| "Inconsistent ZIP headers")?;
         for i in 0..archive.len() {
             let file = archive.by_index(i).map_err(|_| "Unreadable ZIP entry")?;
             if !file.is_file()

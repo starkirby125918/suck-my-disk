@@ -12,7 +12,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 mod archive;
+mod preflight;
 mod stage;
+pub use preflight::{Preflight, preflight};
 pub use stage::{StagedUpdate, rollback, stage, stage_checked};
 
 const MAX_METADATA: u64 = 64 * 1024;
@@ -49,6 +51,10 @@ pub struct CheckedUpdate {
     pub sha256: String,
     pub files: Vec<String>,
     pub expires: i64,
+    // Bind the review to *every* signed field, including other platforms.
+    // Keep the public report format unchanged.
+    #[serde(skip)]
+    manifest_sha256: [u8; 32],
 }
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -144,6 +150,13 @@ fn signature(bytes: &[u8]) -> Result<Signature, String> {
 }
 
 fn checksums(bytes: &[u8]) -> Result<BTreeMap<&str, String>, String> {
+    checksum_list(bytes, |file| matches!(file, WINDOWS | LINUX | LINUX_GUI))
+}
+
+fn checksum_list(
+    bytes: &[u8],
+    allowed: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<&str, String>, String> {
     let mut hashes = BTreeMap::new();
     for line in std::str::from_utf8(bytes)
         .map_err(|_| "Invalid checksum encoding")?
@@ -154,7 +167,7 @@ fn checksums(bytes: &[u8]) -> Result<BTreeMap<&str, String>, String> {
         let file = file.strip_prefix('*').unwrap_or(file);
         if hash.len() != 64
             || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-            || !matches!(file, WINDOWS | LINUX | LINUX_GUI)
+            || !allowed(file)
             || hashes.insert(file, hash.to_ascii_lowercase()).is_some()
         {
             return Err("Unknown, duplicate or invalid checksum entry".into());
@@ -230,6 +243,7 @@ fn verify(
         sha256: hash,
         files: files.keys().cloned().collect(),
         expires: manifest.expires,
+        manifest_sha256: Sha256::digest(&raw).into(),
     };
     Ok((checked, files))
 }
