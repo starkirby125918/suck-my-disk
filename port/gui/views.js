@@ -109,7 +109,12 @@ function renderFrame() {
   }
   nav.push(navButton("journal"), navButton("disks"));
   byId("nav").replaceChildren(...nav);
-  byId("preferences").replaceChildren(navButton("settings"));
+  const prefs = navButton("settings");
+  if (!demo && !readOnly() && ui.version?.online?.offer) {
+    prefs.setAttribute("aria-label", title("settings"));
+    prefs.append(text(ui.version.online.ready ? L("可安装", "Ready") : L("有更新", "Update"), "badge"));
+  }
+  byId("preferences").replaceChildren(prefs);
 
   const toolbar = byId("toolbar");
   const root = ui.page === "journal" ? ui.log?.root : data?.root;
@@ -611,17 +616,6 @@ function settings() {
   view.append(div("row spread", div("grow", elt("strong", "", L("最近扫描", "Recent folders")),
     hint(L("仅清除最近目录列表。日志与报告仍保留在本机。", "Clearing the list preserves local reports and journals."))),
     btn(L("清空列表", "Clear list"), clearRecent)));
-  if (ui.version) {
-    view.append(div("row spread", elt("h2", "", L("离线更新检查", "Offline update check")),
-      text("SuckMyDisk · " + ui.version.version, "muted")));
-    if (ui.version.trusted) {
-      view.append(hint(L("选择包含清单、签名、校验和及安装包的本地目录。验签通过后可暂存到新目录，不会自动安装。",
-        "Choose a local folder with the manifest, signature, checksums and archive. Verified releases can be staged in a new folder without installation.")),
-        btn(L("选择发布目录并验签", "Choose release folder and verify"), verifyUpdate));
-    } else {
-      view.append(hint(L("当前版本未内置受信发布公钥，无法验证离线更新。",
-        "This build has no trusted release key. Offline verification is unavailable.")));
-    }
-  }
+  if (ui.version) view.prepend(updateSettings(ui.version));
   return view;
 }

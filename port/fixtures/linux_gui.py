@@ -7,10 +7,13 @@ In addition to the app runtime, install xvfb xauth xdotool weston dbus-daemon
 at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick fonts-noto-cjk
 tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim. Use Debian's Python.
 The optional output directory must be new. It receives synthetic screenshots.
+Use --updates with a public-key-enabled Beta build to exercise both update
+channels in Settings. Only --online requests a live GitHub check.
 Weston 10 needs --debug for screenshots. Only enable that on our disposable
 compositor in a private XDG_RUNTIME_DIR. No desktop or session bus is inherited.
 """
 import argparse
+import json
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -71,12 +74,16 @@ def screenshot(backend, pid, language):
               ["Free on volume", "Logical size", "File names", "Unique files", "Subfolders"])
     compact = "".join(text.lower().split())
     hits = [label for label in labels if label.lower().replace(" ", "") in compact]
+    if language == "updates":
+        hits = [label for label in ("Software updates", "Update channel", "Stable", "Beta",
+                                    "Check automatically", "Check for updates")
+                if label.lower().replace(" ", "") in compact]
     if len(hits) < 2:
         raise RuntimeError(f"{image} missing visible scan labels: {text[:400]}")
     print(f"{image} OCR: {', '.join(hits)}", flush=True)
 
 
-def exercise(backend, app, desktop, root):
+def exercise(backend, app, desktop, root, mode):
     from gi.repository import Atspi, GLib
 
     def walk(node):
@@ -150,9 +157,33 @@ def exercise(backend, app, desktop, root):
     press("概览")
     press("English")
     summary(False, ["5.2 MB", "4", "3", "1"])
+    if mode in ("settings", "online"):
+        press("Settings")
+        view("Software updates", "Check for updates", "Update channel", "Stable", "Beta")
+        config = Path(os.environ["SMD_HOME"]) / "update-preferences.json"
+
+        def saved(channel):
+            if not config.exists():
+                return False
+            fields = json.loads(config.read_text())
+            if "onExit" in fields or "exitGrant" in fields:
+                raise AssertionError("Install grant persisted")
+            return fields["channel"] == channel
+
+        for label in ("Stable", "Beta"):
+            press(label)
+            wait(app, lambda: saved(label.lower()))
+            view("Software updates", "Update channel")
+            time.sleep(0.3)
+        if mode == "online":
+            press("Check for updates")
+            wait(app, lambda: json.loads(config.read_text())["lastCheck"] > 0)
+            view("Software updates", "Update channel")
+        screenshot(backend, app.pid, "updates")
+        print(backend, "PASS update preferences and consent isolation", mode, flush=True)
 
 
-def session(binary, backend):
+def session(binary, backend, mode):
     if (os.getuid() == 0 or os.environ.get("HOME") != str(Path.cwd() / "home")
             or os.environ.get("XDG_RUNTIME_DIR") != str(Path.cwd() / "run")):
         raise RuntimeError("Expected an isolated, unprivileged fixture session")
@@ -180,7 +211,7 @@ def session(binary, backend):
         log = stack.enter_context(open("app.log", "wb"))
         app = subprocess.Popen([binary, root], stderr=log, stdout=log)
         stack.callback(stop, app)
-        exercise(backend, app, desktop, root)
+        exercise(backend, app, desktop, root, mode)
 
 
 def main():
@@ -189,6 +220,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--backend", choices=["both", "x11", "wayland"], default="both")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--updates", action="store_true")
+    parser.add_argument("--online", action="store_true")
     args = parser.parse_args()
     if os.getuid() == 0:
         parser.error("Run this fixture as an unprivileged user")
@@ -208,7 +241,7 @@ def main():
             if backend == "x11":
                 cmd += ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -nolisten tcp"]
             cmd += [sys.executable, "-B", str(Path(__file__).resolve()), "--session",
-                    str(binary), backend]
+                    str(binary), backend, "online" if args.online else "settings" if args.updates else "scan"]
             try:
                 subprocess.run(cmd, cwd=base, env=env, check=True, timeout=120)
             finally:

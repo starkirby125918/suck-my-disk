@@ -14,6 +14,7 @@ fn main() {
         "set_demo",
         "monitor",
         "check_update",
+        "online_update",
         "stage_update",
         "new_scan",
         "clear_recent",

@@ -144,6 +144,11 @@ header .path { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 #stale { margin: 10px var(--inset) 0; }
 .save-error { font-size: 13px; margin-top: 4px; }
 .save-error .path { max-height: 12vh; overflow: auto; }
+.update-panel { display: grid; gap: 14px; }
+.update-setting { align-items: flex-start; }
+.update-status { display: grid; gap: 9px; background: var(--panel); padding: 15px; border-radius: var(--radius); overflow-wrap: anywhere; }
+.update-status button { justify-self: start; }
+.release-notes p { margin-top: 7px; white-space: pre-wrap; max-height: 18vh; overflow: auto; user-select: text; }
 #scroll { overflow: auto; flex: 1; }
 article { max-width: 1160px; margin: 0 auto; padding: var(--inset); }
 #selection { border-top: 1px solid var(--line); box-shadow: 0 -4px 18px #11224406; }

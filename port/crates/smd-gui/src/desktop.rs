@@ -11,6 +11,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 mod monitor;
 mod program;
 mod tray;
+mod updates;
 mod workflow;
 
 type Reply = Result<Value, String>;
@@ -60,12 +61,14 @@ struct Session {
     remember: bool,
     release: Option<workflow::Release>,
     release_epoch: u64,
+    updater: updates::Updater,
     journal: Option<workflow::Journal>,
     journal_epoch: u64,
 }
 
 impl Session {
     fn clear(&mut self) {
+        self.updater.interrupt();
         self.monitor = monitor::Monitor::default();
         self.current = None;
         self.release = None;
@@ -134,6 +137,7 @@ impl Session {
     }
 
     fn review(&mut self, epoch: u64, ids: &[String], cancel: &AtomicBool) -> Reply {
+        self.updater.interrupt();
         self.discard()?;
         self.require_fresh()?;
         if ids.is_empty() {
@@ -210,6 +214,7 @@ impl Session {
             "windows": cfg!(windows),
         });
         if save_error.is_some() {
+            self.updater.reset();
             self.read_only_index = Some(snapshot.index);
         } else {
             self.snapshot = Some(Arc::new(snapshot));
@@ -255,6 +260,7 @@ impl Session {
 
 struct Desktop {
     session: Mutex<Session>,
+    started: std::time::Instant,
     // Cancellation must remain accessible while a worker owns the session.
     cancel: AtomicBool,
 }
@@ -289,6 +295,9 @@ async fn worker(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
         let mut session = state.session.try_lock().map_err(|_| "Busy / 请稍后重试")?;
+        if session.updater.exiting {
+            return Err("Installing update / 正在安装更新".into());
+        }
         state.cancel.store(false, Ordering::Relaxed);
         let before = session.epoch;
         let result = run(&mut session, &state.cancel, &app);
@@ -319,6 +328,7 @@ async fn set_demo(app: AppHandle, enabled: bool) -> Reply {
     worker(app, move |session, _, _| {
         session.clear();
         session.demo = enabled;
+        session.updater.reset();
         session.root = None;
         session.remember = false;
         session.external = false;
@@ -333,12 +343,9 @@ async fn check_update(app: AppHandle, verify: bool) -> Reply {
         s.live()?;
         let trusted = option_env!("SMD_UPDATE_PUBLIC_KEY");
         if !verify {
-            return Ok(json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "trusted": trusted.is_some_and(|value| !value.is_empty()),
-            }));
+            return s.updater.status(s.read_only_index.is_some());
         }
-        if trusted.is_none_or(str::is_empty) {
+        if !smd_engine::update::configured() {
             return Err("No trusted release key configured / 未配置受信发布公钥".into());
         }
         s.release = None;
@@ -583,6 +590,7 @@ fn main() {
     tauri::Builder::default()
         .manage(Desktop {
             session: Mutex::new(session),
+            started: std::time::Instant::now(),
             cancel: AtomicBool::new(false),
         })
         .plugin(tauri_plugin_dialog::init())
@@ -590,7 +598,11 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Desktop>();
                 if let Ok(mut s) = state.session.try_lock() {
-                    s.clear();
+                    if updates::close(&mut s, window.app_handle()) {
+                        api.prevent_close();
+                    } else {
+                        s.clear();
+                    }
                 } else {
                     // Let the worker settle before its window and journal disappear.
                     state.cancel.store(true, Ordering::Relaxed);
@@ -619,6 +631,7 @@ fn main() {
             set_demo,
             monitor,
             check_update,
+            updates::online_update,
             workflow::stage_update,
             workflow::new_scan,
             workflow::clear_recent,

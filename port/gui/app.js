@@ -194,7 +194,8 @@ async function navigate(key) {
   showError(null);
   if (key === "map") return openPage([{ node: 0, name: ui.data.root }], 0);
   if (key === "journal") return openJournal(ui.log ? "reload" : "current");
-  if (key === "settings" && !ui.demo && !ui.version) {
+  if (key === "settings" && !ui.demo) {
+    ++updateGeneration;
     return task(title(key), () => invoke("check_update", { verify: false }), {
       after(info) {
         ui.version = info;
@@ -386,6 +387,7 @@ function openPage(stack, offset) {
 function setDemo(enabled) {
   return task(L("切换模式", "Switching mode"), () => invoke("set_demo", { enabled }), {
     after() {
+      resetUpdates();
       invalidate();
       ui.retry = false;
       ui.recent = null;
@@ -456,6 +458,7 @@ function scan(command, args = {}) {
       ui.recent = recent;
       ui.retry = false;
       ui.data = next;
+      if (readOnly()) resetUpdates();
       ui.lastScan = Date.now();
       if (command !== "refresh_events") ui.lastFullScan = ui.lastScan;
       if (next) {

@@ -547,6 +547,173 @@ test("offline verification neither supplies a file path nor invokes staging or i
   assert.deepEqual(x.calls.map(c => c.command), ["scan", "check_update", "check_update"]);
 });
 
+function updateInfo(online = {}, windows = false) {
+  return {
+    version: "0.5.0-beta.1", trusted: true, windows,
+    online: {
+      preferences: { channel: "stable", autoCheck: true, autoDownload: false, syncCli: false, lastCheck: 0, nextCheck: 0 },
+      checked: false, ticket: 0, ready: false, onExit: false, error: null, offer: null, ...online,
+    },
+  };
+}
+
+test("verified update notes stay text and the bridge accepts only native action tickets", async () => {
+  const offer = {
+    version: "0.6.0", notes: "<b>Nothing to execute</b>", bytes: "1250000",
+    method: "windows-installer", channel: "stable", syncCli: true,
+  };
+  const requests = [];
+  const x = await app((command, args) => {
+    if (command === "scan") return null;
+    if (command === "check_update") return updateInfo({}, true);
+    assert.equal(command, "online_update");
+    assert.deepEqual(Object.keys(args).sort(), ["request", "zh"]);
+    requests.push(JSON.parse(JSON.stringify(args.request)));
+    if (args.request.action === "check") return updateInfo({ offer, ticket: 17 }, true);
+    if (args.request.action === "download") return updateInfo({ offer, ticket: 18, ready: true }, true);
+    if (args.request.action === "install") return { exit: true, pending: true, version: offer.version };
+    throw new Error("Unexpected update operation");
+  });
+  await x.run("navigate('settings')");
+  await x.click(x.content, "Check for updates");
+  assert.match(x.content.textContent, /<b>Nothing to execute<\/b>/);
+  assert.equal(x.content.find("b").length, 0);
+  assert.match(x.content.textContent, /Includes the installed command-line tool/);
+  assert.match(x.preferences.textContent, /Update/);
+  assert.doesNotMatch(x.content.textContent, /Install and exit/);
+  await x.click(x.content, "Download and verify");
+  assert.match(x.preferences.textContent, /Ready/);
+  await x.click(x.content, "Install and exit");
+  assert.deepEqual(requests, [{ action: "check" }, { action: "download", ticket: 17 }, { action: "install", ticket: 18 }]);
+  assert.match(x.modal.textContent, /installer has taken over/);
+  assert.doesNotMatch(x.modal.textContent, /Installation complete/);
+});
+
+test("APT installations direct upgrades to the system package manager", async () => {
+  const x = await app(command => {
+    if (command === "scan") return null;
+    return updateInfo({ offer: { version: "0.6.0", notes: "Changes", bytes: "20", method: "apt" } });
+  });
+  await x.run("navigate('settings')");
+  assert.match(x.content.textContent, /APT manages this installation/);
+  assert.match(x.content.textContent, /trusted repository/);
+  assert.doesNotMatch(x.content.textContent, /Download and verify|Install and exit|Install on exit|Also update installed CLI/);
+});
+
+test("local mirrors use a native picker, pause network timers and never inherit automatic installation", async () => {
+  const actions = [];
+  const x = await app((command, args) => {
+    if (command === "scan") return null;
+    if (command === "check_update") return updateInfo();
+    actions.push(JSON.parse(JSON.stringify(args.request)));
+    if (args.request.action === "stageMirror") return { staged: "/private/staged", version: "1.0.0" };
+    if (args.request.action === "leaveMirror") return updateInfo();
+    return updateInfo({ local: true, ticket: 51, offer: { version: "1.0.0", bytes: "200", method: "windows-portable" } }, true);
+  });
+  await x.run("navigate('settings')");
+  await x.click(x.content, "Choose signed local mirror");
+  assert.match(x.content.textContent, /Online checks and installation on exit are paused/);
+  assert.doesNotMatch(x.content.textContent, /Install on exit|Install and exit|Download automatically/);
+  await x.click(x.content, "Check for updates");
+  await x.run("updateTick()");
+  await x.click(x.content, "Stage portable files");
+  assert.match(x.modal.textContent, /No installation or launch/);
+  await x.click(x.modal, "Done");
+  await x.click(x.content, "Leave local mirror");
+  assert.deepEqual(actions, [{ action: "mirror" }, { action: "stageMirror", ticket: 51 }, { action: "leaveMirror" }]);
+});
+
+test("Windows portable builds and unknown install methods cannot offer installation", async () => {
+  for (const method of ["windows-portable", "unknown"]) {
+    const x = await app(command => command === "scan" ? null :
+      updateInfo({ offer: { version: "0.7.0", notes: "Update", method, bytes: "30" } }, true));
+    await x.run("navigate('settings')");
+    assert.doesNotMatch(x.content.textContent, /Install on exit|Install and exit|Download automatically|Also update installed CLI/);
+    if (method === "windows-portable") {
+      assert.match(x.content.textContent, /smd update --stage <new-directory>/);
+    }
+    assert.deepEqual(x.calls.map(c=>c.command),["scan","check_update"]);
+  }
+});
+
+test("automatic update consent is restored from the native response after a declined prompt", async () => {
+  const p = updateInfo().online.preferences;
+  const x = await app((command, args) => {
+    if (command === "scan") return null;
+    if (command === "online_update") {
+      const r = args.request;
+      if (r.action === "setDownload") p.autoDownload = r.enabled;
+      else if (r.action === "setSyncCli") p.syncCli = r.enabled;
+      else if (r.action === "setChannel") p.channel = r.channel;
+      else assert.equal(r.action, "setExit");
+    }
+    return updateInfo({ preferences: { ...p } }, true);
+  });
+  const checkbox = label => x.content.find("input").find(i => i["aria-label"] === label);
+  const enable = label => {
+    const box = checkbox(label);
+    box.checked = true;
+    return box.onchange();
+  };
+  await x.run("navigate('settings')");
+  assert.equal(checkbox("Install on exit this session").disabled, true);
+  await x.click(x.content, "Beta");
+  assert.equal(x.state.version.online.preferences.channel, "beta");
+  await enable("Download automatically");
+  await enable("Also update installed CLI");
+  assert.equal(checkbox("Install on exit this session").disabled, false);
+  await enable("Install on exit this session");
+  assert.equal(checkbox("Install on exit this session").checked, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(x.calls.slice(2).map(c => c.args.request))), [
+    { action: "setChannel", channel: "beta" }, { action: "setDownload", enabled: true },
+    { action: "setSyncCli", enabled: true }, { action: "setExit", enabled: true },
+  ]);
+});
+
+test("automatic checks respect scans, modals, demos, read-only reports and untrusted builds", async () => {
+  for (const scan of [{ demo: true }, { ...sample(), saveError: "failed" }, null]) {
+    const x = await app(command => {
+      if (command === "scan") return scan;
+      if (command === "check_update") return { version: "1", trusted: false };
+      throw new Error("Unexpected operation");
+    });
+    if (!scan) await x.run("navigate('settings')");
+    await x.run("updateTick()");
+    await x.run("updateRequest({action:'check'})");
+    assert.equal(x.calls.some(c => c.command === "online_update"), false);
+  }
+  const x = await app(command => command === "scan" ? null : updateInfo({ checked: true }));
+  x.state.busy = true;
+  await x.run("updateTick()");
+  x.state.busy = false;
+  x.modal.showModal();
+  await x.run("updateTick()");
+  x.modal.close();
+  assert.equal(x.calls.length, 1);
+  await x.run("updateTick()");
+  assert.equal(JSON.stringify(x.calls.at(-1).args), '{"request":{"action":"tick"},"zh":false}');
+  assert.equal(x.state.version.online.checked, true);
+});
+
+test("a delayed background result never replaces a manual check or error", async () => {
+  let finish;
+  const x = await app((command, args) => {
+    if (command === "scan") return null;
+    if (command === "check_update") return updateInfo();
+    if (args.request.action === "tick") return new Promise(resolve => { finish = resolve; });
+    return updateInfo({ error: "broken signature" });
+  }, "zh-CN");
+  await x.run("navigate('settings')");
+  const pending = x.run("updateTick()");
+  await x.run("updateTick()");
+  await x.click(x.content, "检查更新");
+  finish(updateInfo({ checked: true }));
+  await pending;
+  assert.match(x.content.textContent, /broken signature/);
+  assert.doesNotMatch(x.content.textContent, /已是此通道的最新版本/);
+  assert.equal(x.calls.filter(c => c.args.request?.action === "tick").length, 1);
+});
+
 test("home and recent selection send only native commands and scoped indexes", async () => {
   const welcome = { welcome: true, epoch: 8, available: true, roots: ["/demo/app", "/tmp/演示"] };
   const x = await app((command, args) => {

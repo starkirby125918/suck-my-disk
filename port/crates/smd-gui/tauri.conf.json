@@ -24,7 +24,7 @@
             "allow-scan", "allow-choose-folder", "allow-volumes", "allow-inspect-volume",
             "allow-listing", "allow-records", "allow-preview", "allow-discard-preview",
             "allow-confirm", "allow-cancel", "allow-set-demo", "allow-monitor",
-            "allow-check-update", "allow-refresh-events", "allow-stage-update",
+            "allow-check-update", "allow-refresh-events", "allow-stage-update", "allow-online-update",
             "allow-new-scan", "allow-clear-recent", "allow-scan-home", "allow-scan-recent",
             "allow-open-system", "allow-journal", "allow-restore-entry", "allow-request-close"
           ]

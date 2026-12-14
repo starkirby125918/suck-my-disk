@@ -75,7 +75,7 @@ fn drill_down_checks_parent_type_and_exact_components() {
     assert!(page(&index, usize::MAX, 0).is_err());
 }
 
-fn plan() -> Pending {
+pub(super) fn plan() -> Pending {
     let plan = Preview {
         plan_id: String::new(),
         generation: "scan-1".into(),
