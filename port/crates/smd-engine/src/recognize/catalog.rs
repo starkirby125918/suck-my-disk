@@ -159,6 +159,12 @@ pub(super) fn models(ctx: &Context<'_>) -> Vec<Thing> {
                             )
                             .into(),
                         );
+                        if id == "hf" {
+                            row.reason.push_str(ctx.t(
+                                "；官方缓存工具可先预演：hf cache rm <repo-id> --dry-run（本工具不代执行）",
+                                "; preview with the official cache tool first: hf cache rm <repo-id> --dry-run (not run by this tool)",
+                            ));
+                        }
                         if !ctx.old(n.modified, 7) {
                             row.warnings.push(
                                 ctx.t(

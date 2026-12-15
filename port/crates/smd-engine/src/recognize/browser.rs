@@ -211,12 +211,18 @@ fn database_items(ctx: &Context<'_>, profile: &Path, gecko: bool) -> Vec<Item> {
                     );
                 }
             } else {
-                row.reason = ctx
-                    .t(
-                        "无法安全核对数据库，请在浏览器中管理",
-                        "Cannot verify this database safely. Manage it in the browser.",
+                let (zh, en) = if gecko {
+                    (
+                        "无法安全核对数据库；请在浏览器自带设置中清理：设置 → 隐私与安全 → 清除浏览数据（Firefox 系），注意关闭同步/退出登录的影响",
+                        "Cannot verify this database safely. Use the browser's own controls: Settings → Privacy & Security → Clear browsing data (Firefox family); review sync and sign-out effects first.",
                     )
-                    .into();
+                } else {
+                    (
+                        "无法安全核对数据库；请在浏览器自带设置中清理：菜单/设置 → 清除浏览数据（多数 Chromium 系可按 Ctrl+Shift+Delete 打开），注意关闭同步/退出登录的影响",
+                        "Cannot verify this database safely. Use the browser's own controls: menu/settings → Clear browsing data (Ctrl+Shift+Delete in most Chromium-family browsers); review sync and sign-out effects first.",
+                    )
+                };
+                row.reason = ctx.t(zh, en).into();
             }
             items.push(row);
         }
