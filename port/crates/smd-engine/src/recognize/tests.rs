@@ -1134,7 +1134,7 @@ fn model_stores_offer_only_manual_recycle_and_keep_other_weights_as_guidance() {
         .flat_map(|t| &t.items)
     {
         if let Action::Trash { path } = &row.action {
-            if PathBuf::from(path) == hf_dir {
+            if Path::new(path) == hf_dir.as_path() {
                 assert_eq!(row.tier, Tier::Regenerable);
             } else {
                 assert_eq!(row.tier, Tier::Yours);
