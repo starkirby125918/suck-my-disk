@@ -20,11 +20,17 @@ use windows::Win32::UI::Shell::{
     FOF_NO_CONNECTED_ELEMENTS, FOF_NOERRORUI, FOF_NORECURSEREPARSE, FOF_SILENT,
     FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
     FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-    IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    IShellItem, SHCreateItemFromParsingName, SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
 use windows_core::{HRESULT, PCWSTR, Ref, Result as ComResult, implement};
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 const QUEUED: u8 = 0;
@@ -426,6 +432,174 @@ fn perform(node: Node, serial: u64) -> ComResult<()> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BinSettings {
+    policy_disabled: bool,
+    nuke_on_delete: bool,
+    max_capacity_mb: Option<u32>,
+    volume_bytes: u64,
+    used_bytes: u64,
+}
+
+fn bin_capacity(settings: &BinSettings) -> u64 {
+    match settings.max_capacity_mb {
+        Some(mb) => u64::from(mb).saturating_mul(1024 * 1024),
+        None => {
+            // Windows uses 5% for volumes above 40 GiB and 10% otherwise.
+            let percent = if settings.volume_bytes > 40 * 1024 * 1024 * 1024 {
+                5
+            } else {
+                10
+            };
+            settings.volume_bytes.saturating_mul(percent) / 100
+        }
+    }
+}
+
+fn check_bin_capacity(required: u64, settings: &BinSettings) -> io::Result<()> {
+    if settings.policy_disabled {
+        return Err(io::Error::other(
+            "Recycle Bin is disabled by policy; nothing was deleted / 回收站已被策略禁用，未删除任何文件",
+        ));
+    }
+    if settings.nuke_on_delete {
+        return Err(io::Error::other(
+            "Recycle Bin is disabled for this volume; nothing was deleted / 此卷已禁用回收站，未删除任何文件",
+        ));
+    }
+    let capacity = bin_capacity(settings);
+    if capacity == 0 {
+        return Err(io::Error::other(
+            "Recycle Bin has zero capacity; nothing was deleted / 回收站容量为零，未删除任何文件",
+        ));
+    }
+    let available = capacity.saturating_sub(settings.used_bytes);
+    if settings.used_bytes >= capacity || required > available {
+        return Err(io::Error::other(format!(
+            "Target is too large for the Recycle Bin ({required} bytes needed, {available} of {capacity} bytes available); nothing was deleted / 目标超出回收站容量（需要 {required} 字节，剩余 {available}/{capacity} 字节），未删除任何文件"
+        )));
+    }
+    Ok(())
+}
+
+fn reg_dword(subkey: &str, name: &str) -> io::Result<Option<u32>> {
+    let subkey: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: both strings are NUL-terminated and the output buffer is exactly
+    // one DWORD. RegGetValueW returns a Win32 error code, not an HRESULT.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            (&raw mut value).cast::<std::ffi::c_void>(),
+            &raw mut size,
+        )
+    };
+    if result == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    if result != 0 || size != size_of::<u32>() as u32 {
+        return Err(io::Error::other(format!(
+            "Cannot read Recycle Bin setting (Windows error {result})"
+        )));
+    }
+    Ok(Some(value))
+}
+
+fn volume_guid(root: &Path) -> io::Result<String> {
+    let mut mount: Vec<u16> = root.as_os_str().encode_wide().collect();
+    if !mount.ends_with(&[u16::from(b'\\')]) {
+        mount.push(u16::from(b'\\'));
+    }
+    mount.push(0);
+    let mut name = [0u16; 64];
+    // SAFETY: mount is NUL-terminated; name is a writable 64 UTF-16 buffer.
+    let ok = unsafe {
+        GetVolumeNameForVolumeMountPointW(mount.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .ok_or_else(|| io::Error::other("Volume name has no terminator"))?;
+    let text = String::from_utf16_lossy(&name[..len]);
+    let start = text
+        .find('{')
+        .ok_or_else(|| io::Error::other("Volume name has no GUID"))?;
+    let tail = &text[start..];
+    let end = tail
+        .find('}')
+        .ok_or_else(|| io::Error::other("Volume name has no GUID end"))?;
+    Ok(tail[..=end].to_owned())
+}
+
+fn check_recycle_bin(path: &Path, required: u64) -> io::Result<()> {
+    let root = path
+        .ancestors()
+        .last()
+        .filter(|root| {
+            matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "path has no local drive root"))?;
+    let guid = volume_guid(root)?;
+    let volume_key = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}"
+    );
+    let policy_disabled = reg_dword(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "NoRecycleFiles",
+    )?
+    .unwrap_or(0)
+        != 0;
+    let nuke_on_delete = reg_dword(&volume_key, "NukeOnDelete")?.unwrap_or(0) != 0;
+    let max_capacity_mb = reg_dword(&volume_key, "MaxCapacity")?;
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    let mut total = 0u64;
+    // SAFETY: wide is NUL-terminated; only the total-bytes pointer is non-null.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            &raw mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: an STA was initialized by recycle() on this fresh worker thread;
+    // wide is the drive root and info is initialized with its own byte size.
+    unsafe { SHQueryRecycleBinW(PCWSTR(wide.as_ptr()), &raw mut info) }.map_err(|err| {
+        io::Error::other(format!(
+            "Cannot query the Recycle Bin; nothing was deleted / 无法查询回收站，未删除任何文件: {err}"
+        ))
+    })?;
+    let used_bytes = u64::try_from(info.i64Size).map_err(|_| {
+        io::Error::other("Recycle Bin returned a negative size; nothing was deleted")
+    })?;
+    check_bin_capacity(
+        required,
+        &BinSettings {
+            policy_disabled,
+            nuke_on_delete,
+            max_capacity_mb,
+            volume_bytes: total,
+            used_bytes,
+        },
+    )
+}
+
 pub(crate) fn recycle(volume: &Volume, _parent: &Directory, node: &Node) -> io::Result<()> {
     require_desktop()?;
     if !supported(&node.path) || !expected(node, volume.serial)? {
@@ -434,16 +608,29 @@ pub(crate) fn recycle(volume: &Volume, _parent: &Directory, node: &Node) -> io::
             "cannot ensure a recoverable Shell operation",
         ));
     }
+    let required = node.logical.max(node.bytes);
+    let path = node.path.clone();
     let (node, serial) = (node.clone(), volume.serial);
     std::thread::Builder::new()
-        .spawn(move || perform(node, serial))?
+        .spawn(move || -> io::Result<()> {
+            // SAFETY: fresh worker thread; the Apartment guard balances this STA.
+            let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            initialized.ok().map_err(|err| {
+                io::Error::other(format!(
+                    "Cannot initialize Recycle Bin capacity check: {err}"
+                ))
+            })?;
+            let apartment = Apartment;
+            check_recycle_bin(&path, required)?;
+            drop(apartment);
+            perform(node, serial).map_err(|err| {
+                io::Error::other(format!(
+                    "Shell recycling failed or was not confirmed: {err}"
+                ))
+            })
+        })?
         .join()
         .map_err(|_| io::Error::other("Shell operation did not finish"))?
-        .map_err(|err| {
-            io::Error::other(format!(
-                "Shell recycling failed or was not confirmed: {err}"
-            ))
-        })
 }
 
 // The Shell returns a virtual item. Its public interface does not provide
@@ -596,5 +783,101 @@ mod tests {
         receipt.post(HRESULT(0), true).unwrap();
         assert!(receipt.finish(false).is_ok());
         assert!(receipt.pre(RECYCLE, true).is_err());
+    }
+    #[test]
+    fn oversized_or_disabled_recycle_bins_refuse_before_shell() {
+        let base = BinSettings {
+            policy_disabled: false,
+            nuke_on_delete: false,
+            max_capacity_mb: Some(1),
+            volume_bytes: 100 * 1024 * 1024 * 1024,
+            used_bytes: 0,
+        };
+        assert!(check_bin_capacity(1024 * 1024, &base).is_ok());
+        let err = check_bin_capacity(1024 * 1024 + 1, &base).unwrap_err();
+        assert!(err.to_string().contains("too large"));
+        assert!(err.to_string().contains("nothing was deleted"));
+        assert!(
+            check_bin_capacity(
+                512 * 1024,
+                &BinSettings {
+                    used_bytes: 512 * 1024,
+                    ..base
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            check_bin_capacity(
+                512 * 1024 + 1,
+                &BinSettings {
+                    used_bytes: 512 * 1024,
+                    ..base
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            check_bin_capacity(
+                1,
+                &BinSettings {
+                    policy_disabled: true,
+                    ..base
+                }
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("policy")
+        );
+        assert!(
+            check_bin_capacity(
+                1,
+                &BinSettings {
+                    nuke_on_delete: true,
+                    ..base
+                }
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("disabled for this volume")
+        );
+        assert!(
+            check_bin_capacity(
+                1,
+                &BinSettings {
+                    max_capacity_mb: Some(0),
+                    ..base
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            check_bin_capacity(
+                1,
+                &BinSettings {
+                    used_bytes: u64::MAX,
+                    ..base
+                }
+            )
+            .is_err()
+        );
+        let small = BinSettings {
+            max_capacity_mb: None,
+            volume_bytes: 30 * 1024 * 1024 * 1024,
+            used_bytes: 0,
+            ..base
+        };
+        assert_eq!(bin_capacity(&small), 3 * 1024 * 1024 * 1024u64);
+        assert!(check_bin_capacity(3 * 1024 * 1024 * 1024u64, &small).is_ok());
+        assert!(check_bin_capacity(3 * 1024 * 1024 * 1024u64 + 1, &small).is_err());
+        let large = BinSettings {
+            max_capacity_mb: None,
+            volume_bytes: 100 * 1024 * 1024 * 1024,
+            used_bytes: 0,
+            ..base
+        };
+        assert_eq!(bin_capacity(&large), 5 * 1024 * 1024 * 1024u64);
+        assert!(check_bin_capacity(5 * 1024 * 1024 * 1024u64, &large).is_ok());
+        assert!(check_bin_capacity(5 * 1024 * 1024 * 1024u64 + 1, &large).is_err());
     }
 }
