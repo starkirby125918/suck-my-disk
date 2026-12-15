@@ -41,7 +41,8 @@ use windows::Win32::{
 use windows::core::{BSTR, HSTRING, Interface};
 use windows_sys::Win32::{
     Storage::FileSystem::{
-        FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ,
     },
     System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW},
 };
@@ -523,6 +524,89 @@ fn cache_file(
     }
 }
 
+fn cache_version(name: &str) -> Option<Version> {
+    let deck = name
+        .strip_prefix("smd-")?
+        .strip_suffix("-windows-x64-setup.exe")?;
+    let version = deck
+        .strip_prefix("gui-")
+        .or_else(|| deck.strip_prefix("cli-"))?;
+    Version::parse(version).ok()
+}
+
+/// Remove only this updater's completed installer caches that cannot be newer
+/// than the running build. Locked, malformed, redirected or unrecognized entries
+/// are kept for a later start or for the user to inspect.
+pub(super) fn prune_cache(base: &Path, current: &Version) -> usize {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(entries) = fs::read_dir(base) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(hash) = name.strip_prefix("smd-update-") else {
+            continue;
+        };
+        if hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        let Ok(mut members) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let Some(Ok(member)) = members.next() else {
+            continue;
+        };
+        if members.next().is_some() {
+            continue;
+        }
+        let Ok(file) = member.file_name().into_string() else {
+            continue;
+        };
+        let Some(version) = cache_version(&file) else {
+            continue;
+        };
+        if version > *current {
+            continue;
+        }
+        let Ok(info) = fs::symlink_metadata(member.path()) else {
+            continue;
+        };
+        if !info.is_file() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        if fs::remove_dir_all(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub(super) fn prune_own_cache() -> usize {
+    let Ok(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+        return 0;
+    };
+    let Some(base) = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().to_owned())
+    else {
+        return 0;
+    };
+    prune_cache(&base, &current)
+}
+
 fn prepare(base: &Path, name: &str, data: &[u8], marker: &str) -> Result<Prepared, String> {
     if !valid_folder(base)
         || !name.ends_with(".exe")
@@ -856,5 +940,81 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), changed);
         assert!(prepare(cache, "../untrusted.exe", data, &marker).is_err());
         assert!(prepare(cache, name, data, "/D=redirect").is_err());
+    }
+}
+
+#[cfg(test)]
+mod housekeeping_tests {
+    use super::*;
+
+    fn write_cache(base: &Path, kind: &str, version: &str, data: &[u8]) -> PathBuf {
+        let dir = base.join(format!("smd-update-{}", sha256(data)));
+        fs::create_dir(&dir).unwrap();
+        let name = format!("smd-{kind}-{version}-windows-x64-setup.exe");
+        fs::write(dir.join(name), data).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pruning_keeps_newer_unknown_malformed_and_unrelated_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let current = Version::parse("0.5.0").unwrap();
+        let old = write_cache(base, "cli", "0.4.1", b"old-cli");
+        let same = write_cache(base, "gui", "0.5.0", b"same-gui");
+        let prerelease = write_cache(base, "gui", "0.5.0-beta.2", b"pre-gui");
+        let newer = write_cache(base, "gui", "0.5.1", b"new-gui");
+        let future = write_cache(base, "cli", "0.6.0-beta.1", b"future-cli");
+        let unrelated = base.join("smd-update-notes");
+        fs::create_dir(&unrelated).unwrap();
+        fs::write(
+            unrelated.join("smd-gui-0.1.0-windows-x64-setup.exe"),
+            b"keep",
+        )
+        .unwrap();
+        let bad_hash = base.join(format!("smd-update-{}", "A".repeat(64)));
+        fs::create_dir(&bad_hash).unwrap();
+        fs::write(
+            bad_hash.join("smd-gui-0.1.0-windows-x64-setup.exe"),
+            b"keep",
+        )
+        .unwrap();
+        let extra = base.join(format!("smd-update-{}", sha256(b"extra")));
+        fs::create_dir(&extra).unwrap();
+        fs::write(extra.join("smd-gui-0.1.0-windows-x64-setup.exe"), b"keep").unwrap();
+        fs::write(extra.join("user.txt"), b"keep").unwrap();
+        let malformed = base.join(format!("smd-update-{}", sha256(b"malformed")));
+        fs::create_dir(&malformed).unwrap();
+        fs::write(
+            malformed.join("smd-gui-preview-windows-x64-setup.exe"),
+            b"keep",
+        )
+        .unwrap();
+        assert_eq!(prune_cache(base, &current), 3);
+        for gone in [&old, &same, &prerelease] {
+            assert!(!gone.exists(), "{gone:?}");
+        }
+        for kept in [&newer, &future, &unrelated, &bad_hash, &extra, &malformed] {
+            assert!(kept.is_dir(), "{kept:?}");
+        }
+        assert_eq!(prune_cache(&base.join("missing"), &current), 0);
+    }
+
+    #[test]
+    fn pruned_cache_waits_when_the_original_installer_handle_is_still_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let current = Version::parse("0.5.0").unwrap();
+        let locked = write_cache(tmp.path(), "gui", "0.4.2", b"running-installer");
+        let program = locked.join("smd-gui-0.4.2-windows-x64-setup.exe");
+        let pin = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&program)
+            .unwrap();
+        assert_eq!(prune_cache(tmp.path(), &current), 0);
+        assert!(program.is_file(), "an in-use installer must survive");
+        drop(pin);
+        assert_eq!(prune_cache(tmp.path(), &current), 1);
+        assert!(!locked.exists());
     }
 }

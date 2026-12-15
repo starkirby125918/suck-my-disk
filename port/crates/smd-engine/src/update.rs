@@ -28,6 +28,21 @@ pub use online::{
     Installed, Offer, Ready, configured, discover, download, from_directory, install,
     settings_directory, stage_portable,
 };
+/// Best-effort housekeeping of app-owned update caches. Only a build with an
+/// embedded update key participates; failures never block startup.
+#[cfg(windows)]
+pub fn housekeeping() -> usize {
+    if !online::configured() {
+        return 0;
+    }
+    windows::prune_own_cache()
+}
+
+#[cfg(not(windows))]
+pub fn housekeeping() -> usize {
+    0
+}
+
 pub use preflight::{Preflight, preflight};
 pub use stage::{StagedUpdate, rollback, stage, stage_checked};
 

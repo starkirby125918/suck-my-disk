@@ -626,6 +626,7 @@ fn online_update(args: &Args, zh: bool, out: &mut impl Write) -> Result<()> {
 }
 
 fn run(zh: bool) -> Result<u8> {
+    let _ = smd_engine::update::housekeeping();
     let help = t(zh, args::HELP_ZH, args::HELP);
     let args = Args::parse(env::args_os().skip(1)).ok_or_else(|| {
         Failure::usage(format!(

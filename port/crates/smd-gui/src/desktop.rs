@@ -611,6 +611,8 @@ fn main() {
             }
         })
         .setup(|app| {
+            // Best-effort cleanup of old app-owned update caches never blocks launch.
+            let _ = smd_engine::update::housekeeping();
             // Some Linux desktops provide no notification area. Keep the main
             // window accessible regardless of tray support.
             let _ = tray::Tray::install(app.handle());
