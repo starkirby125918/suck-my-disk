@@ -1364,3 +1364,108 @@ fn whole_volume_view_adds_only_the_current_users_home_categories() {
             .all(|t| t.kind != "project" && t.kind != "media")
     );
 }
+
+#[test]
+fn flatpak_user_inventory_lists_only_verified_deployments() {
+    let f = Fixture::new();
+    let commit = "a".repeat(64);
+    f.file(
+        &format!(".local/share/flatpak/app/org.example.Test/x86_64/stable/{commit}/deploy"),
+        b"",
+    );
+    f.file(
+        &format!(".local/share/flatpak/app/org.example.Test/x86_64/stable/{commit}/files/bin/test"),
+        b"x",
+    );
+    f.file(
+        &format!(".local/share/flatpak/app/org.example.Test/aarch64/beta/{commit}/deploy"),
+        b"",
+    );
+    // Decoys: a runtime, malformed id/commit, and a missing deploy marker.
+    f.file(
+        &format!(
+            ".local/share/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/{commit}/deploy"
+        ),
+        b"",
+    );
+    f.file(
+        &format!(".local/share/flatpak/app/not-an-id/x86_64/stable/{commit}/deploy"),
+        b"",
+    );
+    f.file(
+        ".local/share/flatpak/app/org.example.Old/x86_64/stable/not-a-commit/deploy",
+        b"",
+    );
+    f.file(
+        &format!(".local/share/flatpak/app/org.example.NoDeploy/x86_64/stable/{commit}/other"),
+        b"x",
+    );
+    let mut index = f.scan();
+    // Real Flatpak deployments contain symlinks (e.g. active) which a scan
+    // intentionally skips; that must not hide the regular deploy marker.
+    entry(&mut index, ".local/share/flatpak/app").incomplete = true;
+    entry(
+        &mut index,
+        &format!(".local/share/flatpak/app/org.example.Test/x86_64/stable/{commit}"),
+    )
+    .incomplete = true;
+    let things = recognize(&index, 30, false, false);
+    let flatpaks: Vec<&Thing> = things
+        .iter()
+        .filter(|t| t.id.starts_with("flatpak:"))
+        .collect();
+    assert_eq!(
+        flatpaks.len(),
+        2,
+        "only the two real app deployments are listed"
+    );
+    for (arch, branch) in [("aarch64", "beta"), ("x86_64", "stable")] {
+        let id = format!("flatpak:org.example.Test:{arch}:{branch}");
+        let thing = things
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(thing.kind, "app");
+        assert_eq!(thing.title, "org.example.Test");
+        assert_eq!(thing.items.len(), 1);
+        let row = &thing.items[0];
+        assert!(matches!(row.action, Action::None));
+        assert_eq!(row.tier, Tier::Guide);
+        assert!(!row.preselected);
+        assert_eq!(
+            row.id,
+            format!("flatpak:uninstall:org.example.Test:{arch}:{branch}")
+        );
+        let reason = row.reason.as_str();
+        assert!(
+            reason.contains("flatpak uninstall --user --noninteractive org.example.Test"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains(&format!("org.example.Test/{arch}/{branch}")),
+            "{reason}"
+        );
+        assert_eq!(
+            row.restore.as_deref(),
+            Some("flatpak install --user <remote> org.example.Test")
+        );
+        let target = f.path(&format!(
+            ".local/share/flatpak/app/org.example.Test/{arch}/{branch}/{commit}"
+        ));
+        assert_eq!(row.path.as_deref().map(Path::new), Some(target.as_path()));
+    }
+    assert_eq!(
+        flatpaks[0].path.as_deref().map(Path::new),
+        Some(
+            f.path(".local/share/flatpak/app/org.example.Test")
+                .as_path()
+        )
+    );
+    assert!(
+        things
+            .iter()
+            .all(|t| t.id != "flatpak:org.example.Old:x86_64:stable"
+                && t.id != "flatpak:org.example.NoDeploy:x86_64:stable"
+                && t.id != "flatpak:not-an-id:x86_64:stable")
+    );
+}

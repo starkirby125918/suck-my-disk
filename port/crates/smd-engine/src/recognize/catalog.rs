@@ -388,6 +388,123 @@ pub(super) fn apps(ctx: &Context<'_>) -> Vec<Thing> {
     #[cfg(windows)]
     registry::decorate(ctx, &mut out, registry::entries(ctx));
     ownership::attach(ctx, &mut out);
+    out.extend(flatpak_user_apps(ctx));
     order(&mut out);
     out
+}
+
+/// A user-level Flatpak install is a directory tree, not a command database.
+/// Only deployments under the standard home-scoped app directory with a real
+/// `deploy` file and a valid 64-hex commit are listed. The row is guidance only:
+/// removing it requires the user to run the package manager, and shared
+/// runtimes/profile data are never invented or auto-deleted.
+fn flatpak_user_apps(ctx: &Context<'_>) -> Vec<Thing> {
+    let mut out = Vec::new();
+    if ctx.protected_root || ctx.external {
+        return out;
+    }
+    let base = ctx.index.root.join(".local/share/flatpak/app");
+    let Some(base_node) = ctx.node(&base) else {
+        return out;
+    };
+    if !base_node.is_dir || !ctx.visible(&base) {
+        return out;
+    }
+    let mut found = BTreeMap::<(String, String, String), (&Node, u64)>::new();
+    for deploy in ctx.below(&base) {
+        if deploy.is_dir
+            || deploy.path.file_name().and_then(|s| s.to_str()) != Some("deploy")
+            || deploy.incomplete
+        {
+            continue;
+        }
+        let Ok(relative) = deploy.path.strip_prefix(&base) else {
+            continue;
+        };
+        let parts = relative
+            .components()
+            .map(|c| c.as_os_str().to_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>();
+        let Some(parts) = parts else { continue };
+        if parts.len() != 5 || parts[4] != "deploy" {
+            continue;
+        }
+        let (app_id, arch, branch, commit) = (&parts[0], &parts[1], &parts[2], &parts[3]);
+        if !valid_flatpak_id(app_id)
+            || !valid_flatpak_token(arch)
+            || !valid_flatpak_token(branch)
+            || commit.len() != 64
+            || !commit
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            continue;
+        }
+        if !ctx.visible(&deploy.path) {
+            continue;
+        }
+        let Some(deployment) = ctx.node(deploy.path.parent().unwrap_or(&deploy.path)) else {
+            continue;
+        };
+        let key = (app_id.clone(), arch.clone(), branch.clone());
+        match found.get(&key) {
+            Some((_, bytes)) if *bytes >= deployment.bytes => {}
+            _ => {
+                found.insert(key, (deployment, deployment.bytes));
+            }
+        }
+    }
+    for ((app_id, arch, branch), (deployment, bytes)) in found {
+        let refname = format!("{app_id}/{arch}/{branch}");
+        let zh = format!(
+            "用户级 Flatpak 应用（{refname}）。在终端运行 flatpak uninstall --user --noninteractive {app_id} 卸载；只卸载应用，不删除用户数据。"
+        );
+        let en = format!(
+            "User-level Flatpak application ({refname}). Run flatpak uninstall --user --noninteractive {app_id} in a terminal to uninstall; user data is not deleted."
+        );
+        let mut row = item(
+            format!("flatpak:uninstall:{app_id}:{arch}:{branch}"),
+            app_id.clone(),
+            deployment,
+            ctx.t(&zh, &en),
+        );
+        row.bytes = bytes;
+        row.app = Some(app_id.clone());
+        row.restore = Some(format!("flatpak install --user <remote> {app_id}"));
+        let app_root = deployment
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent);
+        out.push(thing(
+            "app",
+            format!("flatpak:{app_id}:{arch}:{branch}"),
+            app_id,
+            app_root,
+            bytes,
+            vec![row],
+        ));
+    }
+    out
+}
+
+fn valid_flatpak_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_flatpak_id(s: &str) -> bool {
+    s.len() <= 255
+        && s.split('.').count() >= 3
+        && s.split('.').all(|part| {
+            !part.is_empty()
+                && part.as_bytes()[0].is_ascii_alphabetic()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }

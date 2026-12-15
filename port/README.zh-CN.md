@@ -79,7 +79,7 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 | `hibernate <project>` | 预演指定项目中可操作的可重建产物，包含需要手动复核的条目。相对项目路径从扫描根目录算起。 |
 | `wake <project>` | 显示该项目路径下已完成操作的恢复提示，不运行任何命令。 |
 | `apps [--rescan]` | 列出范围内可识别的应用，覆盖率取决于本地目录结构。 |
-| `uninstall <app> [--keep-app]` | 只接受唯一匹配且支持操作的目标。独立 AppImage 可移入回收站，只清缓存需要可验证的缓存项。系统安装包及 Windows 已安装程序仍应使用系统管理工具。 |
+| `uninstall <app> [--keep-app]` | 只接受唯一匹配且支持操作的目标。独立 AppImage 可移入回收站，只清缓存需要可验证的缓存项。系统安装包及 Windows 已安装程序仍应使用系统管理工具。当前用户主目录下 `~/.local/share/flatpak/app` 的用户级 Flatpak 部署会只读列出，并给出精确 app ref 与终端命令指引；本版本不执行 `flatpak uninstall`。 |
 | `journal` | 查看所选范围内最近 500 条操作记录和可用的还原编号。 |
 | `restore <id>` | 使用 Linux 日志中的还原编号预览还原到原位置。不能用路径或清理计划编号代替。 |
 | `history` / `volumes` | 查看每日采样或列出可识别的本地卷根。将卷根作为位置参数传给 `things` 和 `reclaim`，按外接卷规则仅识别项目与媒体。 |
