@@ -1,4 +1,4 @@
-# Windows 与 Linux · 0.5.0-beta.2
+# Windows 与 Linux · 0.6.0-beta.1
 
 [English](README.md) · **简体中文**
 
@@ -8,13 +8,13 @@
 
 ## 下载与试用
 
-从 [GitHub 预发布页下载 0.5.0-beta.2](https://github.com/starkirby125918/suck-my-disk/releases/tag/port-v0.5.0-beta.2)。更新清单使用 Ed25519 签名，Windows 文件未做 Authenticode 签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。从当前源码新构建的 Windows 图形版以普通用户权限启动（`asInvoker`），不再在启动时请求 UAC；已公开的 Beta2 预发布压缩包/安装器仍是旧版管理员清单，需重新打包后才会生效。
+`0.6.0-beta.1` 是由当前源码构建的本地候选包，尚未公开发布；已发布版本见 [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases)。更新清单使用 Ed25519 签名，Windows 文件未做 Authenticode 签名。把便携压缩包分别解压到空目录，在对应目录执行示例命令。Windows 图形版以普通用户权限启动（`asInvoker`），不在启动时请求 UAC。
 
 | 目标 | 发布文件 | 运行条件 |
 |---|---|---|
 | Windows 便携版 | `smd-windows-x64.zip` | `smd.exe` 可独立运行。`smd-gui.exe` 需要 WebView2。 |
-| Windows 命令行安装器 | `smd-cli-0.5.0-beta.2-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
-| Windows 图形版安装器 | `smd-gui-0.5.0-beta.2-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
+| Windows 命令行安装器 | `smd-cli-0.6.0-beta.1-windows-x64-setup.exe` | 仅为当前用户安装，不依赖 WebView2。 |
+| Windows 图形版安装器 | `smd-gui-0.6.0-beta.1-windows-x64-setup.exe` | 须已安装 Microsoft Edge WebView2 Runtime。 |
 | Linux 命令行，含服务器 | `smd-linux-x64.tar.gz` | `smd` 需要兼容的 glibc 及系统库，无需桌面、GTK、WebKitGTK、Node、会话总线或交互终端。 |
 | Linux 桌面 | `smd-gui-linux-x64.tar.gz` | `smd-gui` 需要图形会话、GTK 3 及 WebKitGTK 4.1。托盘功能取决于桌面和指示器库。 |
 

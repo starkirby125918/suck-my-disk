@@ -1,4 +1,4 @@
-# Windows and Linux · 0.5.0-beta.2
+# Windows and Linux · 0.6.0-beta.1
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -8,13 +8,13 @@
 
 ## Download and try it
 
-Download [0.5.0-beta.2 from GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases/tag/port-v0.5.0-beta.2). The update manifest carries an Ed25519 signature. Windows executables do not carry Authenticode signatures. Extract each portable archive into its own empty directory and run the examples there. New source builds launch the Windows GUI with ordinary user privileges (`asInvoker`) and no startup UAC prompt. The published Beta2 prerelease archives and installers still contain the old administrator manifest until repackaged.
+The `0.6.0-beta.1` local release candidate is built from this source revision and is not published yet; previously published releases are available on [GitHub Releases](https://github.com/starkirby125918/suck-my-disk/releases). The update manifest carries an Ed25519 signature. Windows executables do not carry Authenticode signatures. Extract each portable archive into its own empty directory and run the examples there. The Windows GUI launches with ordinary user privileges (`asInvoker`) and no startup UAC prompt.
 
 | Target | Package | Requirements |
 |---|---|---|
 | Windows portable | `smd-windows-x64.zip` | `smd.exe` runs independently. `smd-gui.exe` requires WebView2. |
-| Windows CLI installer | `smd-cli-0.5.0-beta.2-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
-| Windows desktop installer | `smd-gui-0.5.0-beta.2-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
+| Windows CLI installer | `smd-cli-0.6.0-beta.1-windows-x64-setup.exe` | Per user, no WebView2 dependency. |
+| Windows desktop installer | `smd-gui-0.6.0-beta.1-windows-x64-setup.exe` | Requires an existing Microsoft Edge WebView2 Runtime. |
 | Linux CLI, including servers | `smd-linux-x64.tar.gz` | `smd` needs compatible glibc and system libraries. No desktop, GTK, WebKitGTK, Node, session bus or interactive terminal required. |
 | Linux desktop | `smd-gui-linux-x64.tar.gz` | `smd-gui` needs a graphical session, GTK 3 and WebKitGTK 4.1. Tray support depends on the desktop and its indicator libraries. |
 

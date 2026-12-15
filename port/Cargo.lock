@@ -3481,7 +3481,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "smd-cli"
-version = "0.5.0-beta.2"
+version = "0.6.0-beta.1"
 dependencies = [
  "ctrlc",
  "serde",
@@ -3493,14 +3493,14 @@ dependencies = [
 
 [[package]]
 name = "smd-core"
-version = "0.5.0-beta.2"
+version = "0.6.0-beta.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smd-engine"
-version = "0.5.0-beta.2"
+version = "0.6.0-beta.1"
 dependencies = [
  "directories",
  "ed25519-dalek",
@@ -3528,7 +3528,7 @@ dependencies = [
 
 [[package]]
 name = "smd-gui"
-version = "0.5.0-beta.2"
+version = "0.6.0-beta.1"
 dependencies = [
  "embed-resource",
  "notify",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "smd-platform"
-version = "0.5.0-beta.2"
+version = "0.6.0-beta.1"
 dependencies = [
  "libc",
  "serde",

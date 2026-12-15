@@ -8,7 +8,7 @@ SuckMyDisk 的所有重要变化都记在这里。格式参照 [Keep a Changelog
 
 ### 新增
 
-- **本分支的 Windows 与 Linux `0.5.0-beta.2`。** [桌面端和独立命令行](port/README.zh-CN.md)共用本地索引、历史和日志。Windows 命令行安装器会把 `smd` 和 `suck-my-disk` 加入用户 PATH。图形版可选安装目录，安装时检测 WebView2，启动时请求管理员权限。
+- **本分支的 Windows 与 Linux `0.6.0-beta.1` 本地候选包。** [桌面端和独立命令行](port/README.zh-CN.md)共用本地索引、历史和日志。Windows 命令行安装器会把 `smd` 和 `suck-my-disk` 加入用户 PATH。图形版可选安装目录，安装时检测 WebView2；Windows 图形版以普通用户权限（`asInvoker`）启动，不在启动时提权。Linux 可预演并确认卸载精确的用户级 Flatpak app/arch/branch，保留用户数据与共享 runtime。Windows 只读列出当前用户 MSIX/Store 应用并指引到系统“已安装的应用”。浏览器回退给出原生清理指引；Hugging Face、Ollama 模型行提供终端指引但不自动执行。Windows 使用原生递归监听（不受 256 目录限制），整卷扫描纳入当前用户主目录分类，项目活跃度读取 Codex 会话 cwd 与 shell cd 时间戳，校验通过的默认缓存与模型仓库可手选回收，启动时清理过期安装器缓存，Windows 退出请求仅针对同一用户/会话的非提权已核实程序。Windows 文件仍无 Authenticode 签名。
 - **Beta 2。** 更新提示区分访问拒绝、请求限流和缺少发布文件。组包前检查 Windows 可执行文件是否残留构建用户目录。
 - **软件更新。** 在设置中或通过 `smd update` 检查本分支的稳定版或 Beta，可从 GitHub 或本地镜像验签。Windows 安装版支持分别升级当前用户的组件，Linux 便携版支持原子替换并保留旧程序，系统包交给 APT。Windows 文件仍无 Authenticode 签名。
 - **大目录扫描。** 减少重复的文件属性查询和 Git 调用。索引、报告、每日历史按 256 KiB 分块写入，避免触发 SQLite 行大小上限。请先备份状态目录，再同时更新两个组件。旧版不能读取 v3 状态库。保存失败时桌面仍可只读浏览结果。
