@@ -75,6 +75,7 @@ const CHROMIUM: &[(&str, &str, &str)] = &[
         "brave",
     ),
     ("AppData/Local/Vivaldi/User Data", "Vivaldi", "vivaldi"),
+    ("AppData/Local/Arc/User Data", "Arc", "arc"),
     (
         "AppData/Roaming/Opera Software/Opera Stable",
         "Opera",

@@ -5,6 +5,7 @@ use smd_core::{Index, Node};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod activity;
 mod browser;
 mod bun_fallback;
 mod caches;
@@ -314,6 +315,9 @@ pub fn recognize(index: &Index, days: u32, zh: bool, external: bool) -> Vec<Thin
                 && !crate::tools::available(row, &index.root)
             {
                 if bun_fallback::offer(&ctx, row) {
+                    continue;
+                }
+                if caches::manual_fallback(&ctx, row) {
                     continue;
                 }
                 row.action = Action::None;

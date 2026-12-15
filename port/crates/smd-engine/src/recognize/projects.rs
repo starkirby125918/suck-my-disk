@@ -183,9 +183,14 @@ fn excluded(ctx: &Context<'_>, path: &Path) -> bool {
         || !ctx.visible_relative(relative)
 }
 
-// Use only local timestamps, including Git activity. Never read prompts or shell history.
+// Use local timestamps, Git activity, and cd targets parsed from local history. Prompts and commands are never retained.
 // A more recent agent directory may veto a stale classification, never justify one.
-fn activity<'a>(ctx: &'a Context<'_>, project: &Path, newest: i64) -> (i64, &'a str) {
+fn activity<'a>(
+    ctx: &'a Context<'_>,
+    project: &Path,
+    newest: i64,
+    signals: &activity::ActivitySignals,
+) -> (i64, &'a str) {
     let mut result = (newest, ctx.t("文件改动", "File changes"));
     if let Some(git) = ctx.node(&project.join(".git"))
         && git.modified > result.0
@@ -212,6 +217,11 @@ fn activity<'a>(ctx: &'a Context<'_>, project: &Path, newest: i64) -> (i64, &'a 
                 }
             }
         }
+    }
+    if let Some((stamp, source)) = signals.latest(project)
+        && stamp > result.0
+    {
+        result = (stamp, source);
     }
     result
 }
@@ -420,12 +430,13 @@ pub(super) fn recognize(ctx: &Context<'_>) -> Vec<Thing> {
         .filter(|(n, _)| n.bytes >= MB && ctx.action_candidate(n))
         .map(|(n, _)| n.path.as_path());
     let allowed = crate::guard::untracked(candidates, false);
+    let signals = activity::ActivitySignals::load(ctx);
     let mut output = Vec::new();
     for (path, project) in projects {
         if project.outputs.is_empty() && project.small.is_empty() {
             continue;
         }
-        let (stamp, source) = activity(ctx, path, project.newest);
+        let (stamp, source) = activity(ctx, path, project.newest, &signals);
         let sleeping = ctx.old(stamp, ctx.days)
             && project.newest > 0
             && ctx.index.summary.errors == 0

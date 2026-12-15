@@ -75,6 +75,14 @@ fn project_scan(f: &Fixture) -> Index {
     }
     i
 }
+fn set_mtime(f: &Fixture, relative: &str, stamp: i64) {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(f.path(relative))
+        .unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(stamp as u64))
+        .unwrap();
+}
 fn age(i: &mut Index, stamp: i64) {
     for n in &mut i.entries {
         n.modified = stamp;
@@ -1087,4 +1095,110 @@ fn only_one_verified_standalone_model_file_can_be_selected_for_recycling() {
     );
     assert!(guides >= 6);
     assert_eq!(fs::read(f.path("mixed/notes.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn codex_session_cwd_vetoes_preselection_without_reading_prompts() {
+    let f = project_fixture();
+    let project = f.path("proj");
+    let relative = ".codex/sessions/2026/12/15/rollout.jsonl";
+    let session = serde_json::to_vec(&serde_json::json!({
+        "type": "session",
+        "payload": {"cwd": project.to_string_lossy(), "prompt": "never copied"}
+    }))
+    .unwrap();
+    f.file(relative, &session);
+    set_mtime(&f, relative, NOW);
+    let mut index = project_scan(&f);
+    age(&mut index, NOW - 60 * DAY);
+    entry(&mut index, relative).modified = NOW;
+    let out = projects::recognize(&Context::new(&index, 30, false, false, NOW));
+    let row = out
+        .iter()
+        .find(|t| t.path.as_deref() == project.to_str())
+        .unwrap();
+    assert_eq!(row.activity_source.as_deref(), Some("Codex"));
+    assert!(row.items.iter().all(|item| !item.preselected));
+}
+
+#[test]
+fn shell_history_cd_vetoes_preselection_and_relative_paths_are_ignored() {
+    let f = project_fixture();
+    let project = f.path("proj");
+    let history = format!(
+        ": {NOW}:0;cd {}\n: {NOW}:0;cd relative/proj\n",
+        project.display()
+    );
+    f.file(".zsh_history", history.as_bytes());
+    set_mtime(&f, ".zsh_history", NOW - 30 * DAY);
+    let mut index = project_scan(&f);
+    age(&mut index, NOW - 60 * DAY);
+    entry(&mut index, ".zsh_history").modified = NOW - 30 * DAY;
+    let out = projects::recognize(&Context::new(&index, 30, false, false, NOW));
+    let row = out
+        .iter()
+        .find(|t| t.path.as_deref() == project.to_str())
+        .unwrap();
+    assert_eq!(row.activity_source.as_deref(), Some("shell"));
+    assert!(row.items.iter().all(|item| !item.preselected));
+}
+
+#[test]
+fn default_caches_stay_manually_recyclable_without_a_trusted_tool_adapter() {
+    let f = Fixture::new();
+    f.file(".npm/_cacache/content/blob", b"x");
+    f.file(".cargo/registry/cache/blob", b"x");
+    let mut index = f.scan();
+    entry(&mut index, ".npm/_cacache").bytes = 60 * MB;
+    entry(&mut index, ".cargo/registry").bytes = 60 * MB;
+    age(&mut index, NOW - 70 * DAY);
+    let out = recognize(&index, 30, false, false);
+    for id in ["cache:npm", "cache:cargo-registry"] {
+        let row = out
+            .iter()
+            .filter(|t| t.kind == "devCache")
+            .flat_map(|t| &t.items)
+            .find(|item| item.id == id)
+            .unwrap();
+        assert!(matches!(row.action, Action::Trash { .. }), "{id}");
+        assert_eq!(row.tier, Tier::Regenerable, "{id}");
+        assert!(!row.preselected, "{id}");
+        assert!(
+            row.warnings
+                .iter()
+                .any(|w| w.contains("回收站") || w.contains("Recycle Bin") || w.contains("Trash")),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn custom_cache_locations_stay_guidance_only() {
+    let f = Fixture::new();
+    f.file(".npm/_cacache/content/blob", b"x");
+    f.file("custom-tool/_cacache/content/blob", b"x");
+    let mut index = f.scan();
+    entry(&mut index, ".npm/_cacache").bytes = 60 * MB;
+    entry(&mut index, "custom-tool/_cacache").bytes = 60 * MB;
+    age(&mut index, NOW - 70 * DAY);
+    let ctx = Context::new(&index, 30, false, false, NOW);
+    let default_node = ctx.node(&f.path(".npm/_cacache")).unwrap();
+    let custom_node = ctx.node(&f.path("custom-tool/_cacache")).unwrap();
+    assert!(caches::is_default_root(&ctx, "npm", default_node));
+    assert!(!caches::is_default_root(&ctx, "npm", custom_node));
+    let custom = f.path("custom-tool/_cacache");
+    let mut row = Item {
+        id: "cache:npm".into(),
+        path: custom.to_str().map(str::to_owned),
+        tier: Tier::Regenerable,
+        action: Action::Command {
+            argv: vec!["npm".into()],
+            cwd: None,
+        },
+        preselected: true,
+        ..Item::default()
+    };
+    let before = row.clone();
+    assert!(!caches::manual_fallback(&ctx, &mut row));
+    assert_eq!(row, before);
 }

@@ -133,6 +133,26 @@ fn cache_item(ctx: &Context<'_>, cache: &Cache, n: &Node) -> Item {
         row.action = command(cache.argv);
         row.target = Some(cache_target(ctx, n, cache.id));
         row.estimate_is_lower_bound = true;
+    } else if cache.argv.is_empty() && is_default_root(ctx, cache.id, n) && ctx.can_act(n) {
+        row.tier = Tier::Regenerable;
+        row.action = Action::Trash {
+            path: n.path.to_str().map(str::to_owned).unwrap_or_default(),
+        };
+        row.preselected = false;
+        row.estimate_is_lower_bound = true;
+        row.reason = ctx
+            .t(
+                "未配置工具清理命令；可手选将此默认缓存目录移入回收站",
+                "No tool cleanup command is configured. You may manually recycle this default cache directory.",
+            )
+            .into();
+        row.warnings.push(
+            ctx.t(
+                "先关闭使用该缓存的程序；清空回收站后才释放空间",
+                "Close programs using this cache first; space is freed only after emptying the Trash",
+            )
+            .into(),
+        );
     } else {
         row.reason = ctx
             .t(
@@ -142,6 +162,79 @@ fn cache_item(ctx: &Context<'_>, cache: &Cache, n: &Node) -> Item {
             .into();
     }
     row
+}
+
+/// Only the built-in cache locations are eligible for a manual Trash fallback.
+/// A location supplied through an environment override may hold unrelated data.
+pub(super) fn is_default_root(ctx: &Context<'_>, cache_id: &str, node: &Node) -> bool {
+    CACHES
+        .iter()
+        .find(|cache| cache.id == cache_id)
+        .is_some_and(|cache| {
+            cache
+                .roots
+                .iter()
+                .any(|root| ctx.index.root.join(root) == node.path)
+        })
+}
+
+/// When no trusted native command adapter is available, keep a verified
+/// built-in cache directory manually recyclable instead of dropping to guidance.
+pub(super) fn manual_fallback(ctx: &Context<'_>, row: &mut Item) -> bool {
+    let Some(cache_id) = row
+        .id
+        .strip_prefix("cache:")
+        .and_then(|rest| rest.split(':').next())
+    else {
+        return false;
+    };
+    if cache_id == "bun" {
+        return false;
+    }
+    let Some(node) = row
+        .path
+        .as_deref()
+        .and_then(|path| ctx.node(Path::new(path)))
+    else {
+        return false;
+    };
+    if !is_default_root(ctx, cache_id, node) {
+        return false;
+    }
+    let Some(path) = node.path.to_str() else {
+        return false;
+    };
+    if !node.is_dir || node.incomplete || node.links == 0 || !ctx.can_act(node) {
+        return false;
+    }
+    row.tier = Tier::Regenerable;
+    row.action = Action::Trash {
+        path: path.to_owned(),
+    };
+    row.target = None;
+    row.covers.clear();
+    row.preselected = false;
+    row.estimate_is_lower_bound = true;
+    row.reason = ctx
+        .t(
+            "未找到可核验的工具清理适配器；可手选将此默认缓存目录移入回收站",
+            "No verified tool cleanup adapter was found. You may manually recycle this default cache directory.",
+        )
+        .into();
+    if !row
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("回收站") || warning.contains("Recycle Bin"))
+    {
+        row.warnings.push(
+            ctx.t(
+                "先关闭使用该缓存的程序；清空回收站后才释放空间",
+                "Close programs using this cache first; space is freed only after emptying the Trash",
+            )
+            .into(),
+        );
+    }
+    true
 }
 
 fn uv(ctx: &Context<'_>, n: &Node, mut prune: Item, projects: &[Thing]) -> Vec<Item> {
