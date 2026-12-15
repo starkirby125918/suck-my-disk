@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(any(not(windows), test))]
 const MAX_WATCHES: usize = 256;
 const MAX_EVENTS: usize = 1024;
 
@@ -53,11 +54,15 @@ impl Batch {
             return;
         }
         for path in e.paths {
+            if internal(&path, state) {
+                // A native recursive watch also sees the app's own state
+                // directory. Those writes must not invalidate the scan.
+                continue;
+            }
             if !path.is_absolute()
                 || path == root
                 || !path.starts_with(root)
                 || path.components().any(|c| c == Component::ParentDir)
-                || internal(&path, state)
                 || self.paths.len() >= MAX_EVENTS
             {
                 self.full = true;
@@ -96,8 +101,16 @@ impl Monitor {
             },
             Config::default().with_follow_symlinks(false),
         );
+        // Windows exposes the whole subtree through one native
+        // ReadDirectoryChangesW handle. Other notify backends would register
+        // one watch per directory, so they keep the verified per-directory
+        // subscriptions in `for_index` instead.
+        #[cfg(windows)]
+        let mode = RecursiveMode::Recursive;
+        #[cfg(not(windows))]
+        let mode = RecursiveMode::NonRecursive;
         if let Ok(mut watcher) = watch
-            && watcher.watch(path, RecursiveMode::NonRecursive).is_ok()
+            && watcher.watch(path, mode).is_ok()
         {
             monitor.watcher = Some(watcher);
         }
@@ -108,6 +121,7 @@ impl Monitor {
         let mut monitor = Self::start(&index.root);
         let state = std::env::var_os("SMD_HOME").map(PathBuf::from);
         monitor.limited = index.summary.errors > 0 || index.summary.skipped > 0;
+        #[cfg(not(windows))]
         if let Some(watcher) = &mut monitor.watcher {
             // Never recursively enumerate a user tree again through a second library.
             // Only subscribe to verified directories, with a hard cap on OS resources.
@@ -131,6 +145,9 @@ impl Monitor {
                 }
             }
         }
+        // The Windows branch is a single recursive native watch. The state
+        // variable is still consumed by the shared monitor setup above.
+        let _ = state;
         monitor
     }
 
@@ -324,6 +341,41 @@ mod tests {
             .add_path(state.join("test"))
             .add_path(root.join("test"));
         batch.record(&root, Some(&state), Ok(event));
-        assert!(batch.full);
+        // A recursive native watch reports the state half too. Only the
+        // non-state half becomes dirty; the batch does not need a full scan.
+        assert!(!batch.full);
+        assert_eq!(batch.paths, BTreeSet::from([root.join("test")]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_recursive_watch_observes_changes_beyond_the_directory_cap() {
+        let root = std::env::temp_dir().join(format!("smd-watch-recursive-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        for i in 0..MAX_WATCHES + 14 {
+            fs::create_dir(root.join(format!("dir-{i:03}"))).unwrap();
+        }
+        let file = root.join("dir-269/deep.bin");
+        let index = smd_platform::index(&root, 1, &AtomicBool::new(false)).unwrap();
+        let monitor = Monitor::for_index(&index);
+        assert!(monitor.watcher.is_some());
+        assert!(
+            !monitor.limited,
+            "native recursion must not hit the directory cap"
+        );
+        fs::write(&file, b"x").unwrap();
+        for _ in 0..150 {
+            if monitor.changed() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        let changed = monitor.changed();
+        let dirty = monitor.take(&index);
+        drop(monitor);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(changed);
+        assert_eq!(dirty, Some(vec![file]));
     }
 }

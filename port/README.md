@@ -63,7 +63,7 @@ Browse categories, the disk map and timeline. Select actions, review the affecte
 
 **Request program exit on Linux.** In Projects, select an eligible artifact under `.venv`, `venv`, `node_modules`, `target` or `.build`. Only a single verified executable inside that folder, owned by the current user, is eligible. Save your work before checking its full path and PID in the native dialog. Only an explicit request can send `SIGTERM` on Linux. In the Windows administrator GUI, close programs manually. A program may ignore the request or exit with unsaved changes. The app rescans and requires a new preview. It never force-kills the program or retries cleanup automatically.
 
-Automatic refresh is off by default. On the idle overview, the app can rescan changed subtrees, with periodic full scans. The watcher covers up to 256 directories including the root. Incomplete coverage, missed events or a partial index can force a full scan. External volumes require manual refresh. No background service catches up while the app is closed.
+Automatic refresh is off by default. On the idle overview, the app can rescan changed subtrees, with periodic full scans. On Windows, one native recursive watch covers the scanned folder tree. Other platforms subscribe to at most 256 directories including the root. Incomplete coverage, missed events or a partial index can force a full scan. External volumes require manual refresh. No background service catches up while the app is closed.
 
 ## Command reference
 
