@@ -1,5 +1,6 @@
 use super::*;
 
+mod msix;
 mod ownership;
 #[cfg(any(windows, test))]
 mod registry;
@@ -389,6 +390,10 @@ pub(super) fn apps(ctx: &Context<'_>) -> Vec<Thing> {
     registry::decorate(ctx, &mut out, registry::entries(ctx));
     ownership::attach(ctx, &mut out);
     out.extend(flatpak_user_apps(ctx));
+    #[cfg(windows)]
+    if directories::BaseDirs::new().is_some_and(|dirs| dirs.home_dir() == ctx.index.root) {
+        out.extend(msix::apps(ctx.zh));
+    }
     order(&mut out);
     out
 }
