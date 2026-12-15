@@ -6,3 +6,13 @@ DerivedData/
 build/
 xcuserdata/
 /docs/CHANGE-TRACKING.md
+/docs/HANDOFF.md
+/docs/HANDOFF.zh-CN.md
+/docs/porting-plan.md
+/docs/porting-plan.zh-CN.md
+/docs/porting-research.md
+/docs/porting-research.zh-CN.md
+/docs/test-parity.md
+/docs/test-parity.zh-CN.md
+/docs/update-plan.md
+/docs/privileged-helper-design.zh-CN.md

@@ -1,10 +1,10 @@
 # Windows and Linux · 0.5.0-beta.2
 
-**English** · [简体中文](README.zh-CN.md) · [Developer handoff](../docs/HANDOFF.md) · [Porting plan](../docs/porting-plan.md) · [Test coverage](../docs/test-parity.md)
+**English** · [简体中文](README.zh-CN.md)
 
 **Start with `smd-gui --demo` to explore synthetic data, or `smd things --root . --json` to inspect the current directory.** This fork shares one Rust engine between a standalone command line and a Tauri desktop app. The macOS app has its own implementation and release cycle.
 
-**This beta can change data.** Scans and previews save local state. Execution can move files to the Trash, run a cache tool or permanently erase browser records. Use a test account and a disposable directory first. Keep backups of anything you cannot recreate. See the [test comparison](../docs/test-parity.md) for remaining differences from macOS.
+**This beta can change data.** Scans and previews save local state. Execution can move files to the Trash, run a cache tool or permanently erase browser records. Use a test account and a disposable directory first. Keep backups of anything you cannot recreate.
 
 ## Download and try it
 
@@ -244,4 +244,4 @@ The 100,000-name fixture had 99,998 distinct files, 426 subdirectories and 143,7
 | Windows 11 x64 | 5,412,640 | 9.9244 / 3.6452 / 2.8757 | 41,390,080 |
 | Debian 12 x64 container | 29,310,976 | 0.6836 / 0.4698 / 0.4674 | 27,328,512 |
 
-These are single runs of 0.4.0-beta.1 with `stress.py`. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only. See [test coverage](../docs/test-parity.md) for verification scope and gaps.
+These are single runs of 0.4.0-beta.1 with `stress.py`. They include process startup and writing the index. Filesystems, background load and OS caches differed. Use the figures as local baselines only.
