@@ -55,13 +55,18 @@ fn ollama(ctx: &Context<'_>, base: &Path) -> Vec<Item> {
         }
         let mut row = item(
             format!("ollama:{}", key(&node.path)),
-            label,
+            label.clone(),
             node,
-            ctx.t(
-                "共享层只计一次，请通过 Ollama 管理模型",
-                "Shared layers count once. Manage this model through Ollama.",
-            ),
+            "",
         );
+        let pull = format!("ollama pull {label}");
+        let zh_reason =
+            format!("共享层只计一次。可在终端运行 ollama rm {label} 移除；之后用 {pull} 重新下载");
+        let en_reason = format!(
+            "Shared layers count once. Run ollama rm {label} in a terminal to remove it; download it again with {pull}"
+        );
+        row.reason = ctx.t(&zh_reason, &en_reason).into();
+        row.restore = Some(pull);
         row.bytes = bytes;
         items.push(row);
     }

@@ -570,6 +570,15 @@ fn shared_ollama_blobs_count_once_and_catalogs_keep_model_stores_separate() {
             .iter()
             .all(|i| matches!(i.action, Action::None))
     );
+    for tag in ["first", "second"] {
+        let label = format!("sample:{tag}");
+        let row = ollama.items.iter().find(|i| i.label == label).unwrap();
+        let pull = format!("ollama pull {label}");
+        assert_eq!(row.restore.as_deref(), Some(pull.as_str()));
+        assert!(row.reason.contains(&format!("ollama rm {label}")));
+        assert!(row.reason.contains(&pull));
+        assert!(!row.preselected);
+    }
     for (prefix, relative, tier) in [
         (
             "hf:",
