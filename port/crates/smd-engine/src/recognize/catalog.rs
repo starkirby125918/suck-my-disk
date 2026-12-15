@@ -70,15 +70,18 @@ fn ollama(ctx: &Context<'_>, base: &Path) -> Vec<Item> {
 
 pub(super) fn models(ctx: &Context<'_>) -> Vec<Thing> {
     let mut out = Vec::new();
+    let root = &ctx.index.root;
     for dir in ctx.index.entries.iter().filter(|n| n.is_dir) {
         let path = &dir.path;
-        let (id, title) = if path.ends_with(".ollama/models") {
+        let (id, title) = if *path == root.join(".ollama/models") {
             ("ollama", "Ollama")
-        } else if path.ends_with("huggingface/hub") {
+        } else if *path == root.join(".cache/huggingface/hub") {
             ("hf", "Hugging Face")
-        } else if path.ends_with("modelscope/hub") {
+        } else if *path == root.join(".cache/modelscope/hub") {
             ("modelscope", "ModelScope")
-        } else if path.ends_with(".lmstudio/models") || path.ends_with(".cache/lm-studio/models") {
+        } else if *path == root.join(".lmstudio/models")
+            || *path == root.join(".cache/lm-studio/models")
+        {
             ("lms", "LM Studio")
         } else {
             continue;
@@ -101,7 +104,7 @@ pub(super) fn models(ctx: &Context<'_>) -> Vec<Thing> {
                         ("lms" | "modelscope", 2) => rel.to_string_lossy().replace('\\', "/"),
                         _ => return None,
                     };
-                    let mut row=item(
+                    let mut row = item(
                         format!("{id}:{}", key(&n.path)),
                         label,
                         n,
@@ -110,14 +113,54 @@ pub(super) fn models(ctx: &Context<'_>) -> Vec<Thing> {
                             "Use the model manager to preserve shared shards",
                         ),
                     );
-                    if id=="lms" && !n.incomplete && !dir.incomplete
-                        && let Some(file)=ctx.below(&n.path).next()
-                        && standalone(ctx,file) {
-                        row.path=file.path.to_str().map(str::to_owned);
-                        row.bytes=file.bytes;
-                        row.app=Some(if cfg!(windows){"lm studio"}else{"lm-studio"}.into());
-                        row.reason=ctx.t("仅回收该目录内唯一的独立 GGUF 权重文件，保留模型目录","Move only the sole standalone GGUF file to the Trash. Keep the model folder.").into();
-                        ctx.trash(&mut row,file);
+                    if dir.incomplete {
+                        return Some(row);
+                    }
+                    if id == "lms" {
+                        row.reason = ctx
+                            .t(
+                                "LM Studio 管理的模型目录；确认不再使用后可手选移入回收站",
+                                "A model folder managed by LM Studio. Close programs using it, then review and manually move it to the Trash.",
+                            )
+                            .into();
+                        ctx.trash(&mut row, n);
+                        row.preselected = false;
+                    } else if ctx.can_act(n) && !n.incomplete {
+                        row.tier = Tier::Regenerable;
+                        row.action = Action::Trash {
+                            path: n.path.to_str().map(str::to_owned).unwrap_or_default(),
+                        };
+                        row.preselected = false;
+                        row.estimate_is_lower_bound = true;
+                        row.restore = Some(
+                            ctx.t(
+                                "用到时会重新下载模型",
+                                "Download the model again when next used",
+                            )
+                            .into(),
+                        );
+                        row.reason = ctx
+                            .t(
+                                "已缓存的模型仓库目录；确认可重新下载后可手选移入回收站",
+                                "A cached model repository. Confirm it can be downloaded again, then optionally move it to the Trash.",
+                            )
+                            .into();
+                        row.warnings.push(
+                            ctx.t(
+                                "先关闭使用该模型的程序；清空回收站后才释放空间",
+                                "Close programs using this model first. Space is freed only after emptying the Trash.",
+                            )
+                            .into(),
+                        );
+                        if !ctx.old(n.modified, 7) {
+                            row.warnings.push(
+                                ctx.t(
+                                    "最近仍有改动，请先确认模型不再需要",
+                                    "Changed recently. Confirm the model is no longer needed first.",
+                                )
+                                .into(),
+                            );
+                        }
                     }
                     Some(row)
                 })

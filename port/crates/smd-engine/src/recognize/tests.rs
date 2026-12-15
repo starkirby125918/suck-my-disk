@@ -563,12 +563,39 @@ fn shared_ollama_blobs_count_once_and_catalogs_keep_model_stores_separate() {
     let ollama = things.iter().find(|t| t.title == "Ollama").unwrap();
     assert_eq!(ollama.items.len(), 2);
     assert_eq!(ollama.items.iter().map(|i| i.bytes).sum::<u64>(), 9000);
+    assert!(things.iter().flat_map(|t| &t.items).all(|i| !i.preselected));
     assert!(
-        things
+        ollama
+            .items
+            .iter()
+            .all(|i| matches!(i.action, Action::None))
+    );
+    for (prefix, relative, tier) in [
+        (
+            "hf:",
+            ".cache/huggingface/hub/models--Org--Tiny",
+            Tier::Regenerable,
+        ),
+        (
+            "modelscope:",
+            ".cache/modelscope/hub/Org/Test",
+            Tier::Regenerable,
+        ),
+        ("lms:", ".lmstudio/models/Org/Tiny", Tier::Yours),
+    ] {
+        let row = things
             .iter()
             .flat_map(|t| &t.items)
-            .all(|i| !i.preselected && matches!(i.action, Action::None))
-    );
+            .find(|i| i.id.starts_with(prefix))
+            .unwrap();
+        assert_eq!(row.tier, tier, "{prefix}");
+        match &row.action {
+            Action::Trash { path } => {
+                assert_eq!(PathBuf::from(path), f.path(relative), "{prefix}")
+            }
+            other => panic!("{prefix} must be a manual Trash choice, got {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -1049,7 +1076,7 @@ fn sample_gguf(split: bool) -> Vec<u8> {
 }
 
 #[test]
-fn only_one_verified_standalone_model_file_can_be_selected_for_recycling() {
+fn model_stores_offer_only_manual_recycle_and_keep_other_weights_as_guidance() {
     let f = Fixture::new();
     let store = ".lmstudio/models/Owner/Standalone/model.gguf";
     f.file(store, &sample_gguf(false));
@@ -1065,6 +1092,11 @@ fn only_one_verified_standalone_model_file_can_be_selected_for_recycling() {
         ".cache/huggingface/hub/models--Owner--Repo/model.gguf",
         &sample_gguf(false),
     );
+    // A lookalike nested below another directory is not one of the fixed default stores.
+    f.file(
+        "vendor/.cache/huggingface/hub/models--Owner--Nested/weights.bin",
+        b"not a recognized default store",
+    );
     let mut i = f.scan();
     for n in &mut i.entries {
         if n.is_dir || ext(&n.path) == "gguf" {
@@ -1072,6 +1104,8 @@ fn only_one_verified_standalone_model_file_can_be_selected_for_recycling() {
         }
     }
     let things = recognize(&i, 30, false, false);
+    let lms_dir = f.path(".lmstudio/models/Owner/Standalone");
+    let hf_dir = f.path(".cache/huggingface/hub/models--Owner--Repo");
     let mut allowed = HashSet::new();
     let mut guides = 0;
     for row in things
@@ -1082,8 +1116,9 @@ fn only_one_verified_standalone_model_file_can_be_selected_for_recycling() {
         assert!(!row.preselected);
         match &row.action {
             Action::Trash { path } => {
-                assert_eq!(row.tier, Tier::Yours);
-                allowed.insert(PathBuf::from(path));
+                let target = PathBuf::from(path);
+                assert_ne!(target, f.path(store), "the model file is not the target");
+                allowed.insert(target);
             }
             Action::None => guides += 1,
             _ => panic!("Unexpected model action"),
@@ -1091,9 +1126,31 @@ fn only_one_verified_standalone_model_file_can_be_selected_for_recycling() {
     }
     assert_eq!(
         allowed,
-        HashSet::from([f.path(store), f.path("loose/single.gguf")])
+        HashSet::from([lms_dir.clone(), hf_dir.clone(), f.path("loose/single.gguf")])
     );
-    assert!(guides >= 6);
+    for row in things
+        .iter()
+        .filter(|t| t.kind == "model")
+        .flat_map(|t| &t.items)
+    {
+        if let Action::Trash { path } = &row.action {
+            if PathBuf::from(path) == hf_dir {
+                assert_eq!(row.tier, Tier::Regenerable);
+            } else {
+                assert_eq!(row.tier, Tier::Yours);
+            }
+        }
+    }
+    assert!(
+        things.iter().all(|t| {
+            t.kind != "model"
+                || t.path
+                    .as_deref()
+                    .is_none_or(|p| !p.contains("models--Owner--Nested"))
+        }),
+        "lookalike store must not become a model action"
+    );
+    assert!(guides >= 4);
     assert_eq!(fs::read(f.path("mixed/notes.txt")).unwrap(), b"keep");
 }
 
