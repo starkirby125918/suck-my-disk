@@ -1259,3 +1259,99 @@ fn custom_cache_locations_stay_guidance_only() {
     assert!(!caches::manual_fallback(&ctx, &mut row));
     assert_eq!(row, before);
 }
+
+#[test]
+fn whole_volume_view_adds_only_the_current_users_home_categories() {
+    let f = Fixture::new();
+    let home = f.path("Users/alice");
+    f.file("Users/alice/.npm/_cacache/content/blob", b"x");
+    f.file(
+        "Users/alice/.cache/huggingface/hub/models--Owner--Repo/weights.bin",
+        b"weights",
+    );
+    f.file("Users/alice/.config/Heavy/data.bin", b"data");
+    f.file("Users/bob/.npm/_cacache/content/blob", b"x");
+    f.file("Users/bob/.config/Other/data.bin", b"data");
+    let mut index = f.scan();
+    entry(&mut index, "Users/alice/.npm/_cacache").bytes = 70 * MB;
+    entry(
+        &mut index,
+        "Users/alice/.cache/huggingface/hub/models--Owner--Repo",
+    )
+    .bytes = 120 * MB;
+    entry(&mut index, "Users/alice/.config/Heavy").bytes = 1_000 * MB;
+    entry(&mut index, "Users/bob/.npm/_cacache").bytes = 70 * MB;
+    entry(&mut index, "Users/bob/.config/Other").bytes = 1_000 * MB;
+    let plain = recognize_with_home(&index, 30, false, true, None);
+    assert!(
+        plain.is_empty(),
+        "an external disk without the home stays projects/media only"
+    );
+    let mixed = recognize_with_home(&index, 30, false, true, Some(&home));
+    let systems: Vec<&Thing> = mixed.iter().filter(|t| t.kind == "system").collect();
+    assert_eq!(
+        systems.iter().filter(|t| t.id == "system:coverage").count(),
+        1,
+        "exactly one volume coverage row"
+    );
+    assert!(
+        systems
+            .iter()
+            .filter(|t| t.id == "system:coverage")
+            .all(|t| t.path.as_deref().map(Path::new)
+                == Some(f.path("Users/alice").parent().unwrap().parent().unwrap())),
+        "coverage points at the scanned volume root, not the home view"
+    );
+    let rows = |kind: &str| -> Vec<&Item> {
+        mixed
+            .iter()
+            .filter(|t| t.kind == kind)
+            .flat_map(|t| &t.items)
+            .collect()
+    };
+    let caches = rows("devCache");
+    let npm = caches.iter().find(|i| i.id == "cache:npm").unwrap();
+    assert!(matches!(npm.action, Action::Trash { .. }));
+    assert_eq!(
+        npm.path.as_deref().map(Path::new),
+        Some(f.path("Users/alice/.npm/_cacache").as_path())
+    );
+    assert!(caches.iter().all(|i| !i.preselected));
+    let models = rows("model");
+    assert_eq!(models.len(), 1);
+    assert_eq!(
+        models[0].path.as_deref().map(Path::new),
+        Some(
+            f.path("Users/alice/.cache/huggingface/hub/models--Owner--Repo")
+                .as_path()
+        )
+    );
+    assert!(matches!(models[0].action, Action::Trash { .. }));
+    let data = rows("appData");
+    assert_eq!(data.len(), 1);
+    assert_eq!(
+        data[0].path.as_deref().map(Path::new),
+        Some(f.path("Users/alice/.config/Heavy").as_path())
+    );
+    assert!(
+        mixed
+            .iter()
+            .filter(|t| matches!(
+                t.kind.as_str(),
+                "project" | "media" | "devCache" | "model" | "appData"
+            ))
+            .flat_map(|t| t
+                .path
+                .iter()
+                .chain(t.items.iter().filter_map(|i| i.path.as_ref())))
+            .all(|path| !path
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+                .contains("/users/bob/"))
+    );
+    assert!(
+        mixed
+            .iter()
+            .all(|t| t.kind != "project" && t.kind != "media")
+    );
+}

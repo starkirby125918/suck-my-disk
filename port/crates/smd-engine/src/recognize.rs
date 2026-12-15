@@ -303,21 +303,19 @@ impl Context<'_> {
     }
 }
 
-pub fn recognize(index: &Index, days: u32, zh: bool, external: bool) -> Vec<Thing> {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let ctx = Context::new(index, days, zh, external, now);
-    let mut all = projects::recognize(&ctx);
-    all.extend(media::recognize(&ctx));
-    if !external {
-        let mut caches = caches::recognize(&ctx, &all);
+fn recognize_scope(ctx: &Context<'_>) -> Vec<Thing> {
+    let mut all = projects::recognize(ctx);
+    all.extend(media::recognize(ctx));
+    if !ctx.external {
+        let mut caches = caches::recognize(ctx, &all);
         for row in caches.iter_mut().flat_map(|t| &mut t.items) {
             if matches!(row.action, Action::Command { .. } | Action::Compound { .. })
-                && !crate::tools::available(row, &index.root)
+                && !crate::tools::available(row, &ctx.index.root)
             {
-                if bun_fallback::offer(&ctx, row) {
+                if bun_fallback::offer(ctx, row) {
                     continue;
                 }
-                if caches::manual_fallback(&ctx, row) {
+                if caches::manual_fallback(ctx, row) {
                     continue;
                 }
                 row.action = Action::None;
@@ -325,21 +323,70 @@ pub fn recognize(index: &Index, days: u32, zh: bool, external: bool) -> Vec<Thin
                 row.target = None;
                 row.covers.clear();
                 row.preselected = false;
-                row.reason=ctx.t("无法验证清理工具或限制写入范围，请在原工具中检查缓存",
-                    "Tool identity or write scope unavailable. Review the cache in its own tool.").into();
+                row.reason = ctx
+                    .t(
+                        "无法验证清理工具或限制写入范围，请在原工具中检查缓存",
+                        "Tool identity or write scope unavailable. Review the cache in its own tool.",
+                    )
+                    .into();
             }
         }
         all.extend(caches);
-        all.extend(catalog::models(&ctx));
-        all.extend(catalog::app_data(&ctx));
-        all.extend(catalog::system(&ctx));
-        all.extend(catalog::apps(&ctx));
-        let large = large::recognize(&ctx, &all);
+        all.extend(catalog::models(ctx));
+        all.extend(catalog::app_data(ctx));
+        all.extend(catalog::system(ctx));
+        all.extend(catalog::apps(ctx));
+        let large = large::recognize(ctx, &all);
         all.extend(large);
-        all.extend(browser::recognize(&ctx));
+        all.extend(browser::recognize(ctx));
     }
-    protect_media(&mut all, zh);
+    protect_media(&mut all, ctx.zh);
     all
+}
+
+/// Whole-volume scans still recognize projects and media across the disk. When
+/// the scanned volume contains the current user's home, that subtree also gets
+/// the normal home categories from the same index. Other users' profiles are
+/// never borrowed, and a removable volume without the running user's home stays
+/// projects-and-media only, matching the parent app.
+fn recognize_with_home(
+    index: &Index,
+    days: u32,
+    zh: bool,
+    external: bool,
+    home: Option<&Path>,
+) -> Vec<Thing> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let ctx = Context::new(index, days, zh, external, now);
+    let mut all = recognize_scope(&ctx);
+    if external
+        && let Some(home) = home
+        && let Ok(relative) = home.strip_prefix(&index.root)
+        && !relative.as_os_str().is_empty()
+        && index
+            .entries
+            .binary_search_by(|node| node.path.as_path().cmp(home))
+            .is_ok_and(|at| index.entries[at].is_dir)
+    {
+        let mut view = index.clone();
+        view.root = home.to_path_buf();
+        view.entries.retain(|node| node.path.starts_with(home));
+        let scoped = Context::new(&view, days, zh, false, now);
+        // Keep one volume-wide coverage row from the original index. The home
+        // view must not report its inherited volume totals as a separate scope.
+        all.extend(catalog::system(&ctx));
+        all.extend(
+            recognize_scope(&scoped)
+                .into_iter()
+                .filter(|thing| !matches!(thing.kind.as_str(), "project" | "media" | "system")),
+        );
+    }
+    all
+}
+
+pub fn recognize(index: &Index, days: u32, zh: bool, external: bool) -> Vec<Thing> {
+    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    recognize_with_home(index, days, zh, external, home.as_deref())
 }
 
 // A folder identified as a build or cache can itself contain a render.
