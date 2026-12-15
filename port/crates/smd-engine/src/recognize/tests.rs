@@ -1450,7 +1450,7 @@ fn flatpak_user_inventory_lists_only_verified_deployments() {
             Some("flatpak install --user <remote> org.example.Test")
         );
         let target = f.path(&format!(
-            ".local/share/flatpak/app/org.example.Test/{arch}/{branch}/{commit}"
+            ".local/share/flatpak/app/org.example.Test/{arch}/{branch}/{commit}/deploy"
         ));
         assert_eq!(row.path.as_deref().map(Path::new), Some(target.as_path()));
     }

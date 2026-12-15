@@ -7,6 +7,9 @@ use std::{path::Path, sync::atomic::AtomicBool};
 pub(crate) fn available(item: &Item, root: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
+        if item.id.starts_with("flatpak:uninstall:") {
+            return linux::flatpak::available(item, root);
+        }
         linux::available(item, root)
     }
     #[cfg(not(target_os = "linux"))]
@@ -20,6 +23,10 @@ pub(crate) fn available(item: &Item, root: &Path) -> bool {
 pub fn check(item: &Item, root: &Path) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
+        if item.id.starts_with("flatpak:uninstall:") {
+            return linux::flatpak::prepare(item, root, &AtomicBool::new(false))
+                .map(|job| job.digest);
+        }
         linux::prepare(item, root, &AtomicBool::new(false)).map(|job| job.digest)
     }
     #[cfg(not(target_os = "linux"))]
@@ -33,6 +40,10 @@ pub fn check(item: &Item, root: &Path) -> Result<String, String> {
 pub fn run(item: &Item, root: &Path, expected: &str, cancel: &AtomicBool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
+        if item.id.starts_with("flatpak:uninstall:") {
+            let job = linux::flatpak::prepare(item, root, cancel)?;
+            return dispatch(&job.digest, expected, cancel, || job.invoke(cancel));
+        }
         let job = linux::prepare(item, root, cancel)?;
         dispatch(&job.digest, expected, cancel, || {
             job.invoke(false, cancel).map(|_| ())
@@ -458,6 +469,299 @@ mod linux {
             let mut bytes = Vec::new();
             output.take(8192).read_to_end(&mut bytes).map_err(error)?;
             Ok(bytes)
+        }
+    }
+
+    pub(super) mod flatpak {
+        use crate::model::{Action, Item, Tier};
+        use sha2::{Digest, Sha256};
+        use std::fs::{self, File};
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        use std::path::{Component, Path, PathBuf};
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        fn token(s: &str) -> bool {
+            !s.is_empty()
+                && s.len() <= 64
+                && !s.starts_with('.')
+                && !s.ends_with('.')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        }
+        fn app_id(s: &str) -> bool {
+            s.len() <= 255
+                && s.split('.').count() >= 3
+                && s.split('.').all(|part| {
+                    !part.is_empty()
+                        && part.as_bytes()[0].is_ascii_alphabetic()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+        }
+        fn commit(s: &str) -> bool {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+
+        struct Spec {
+            app: String,
+            arch: String,
+            branch: String,
+        }
+        impl Spec {
+            fn refspec(&self) -> String {
+                format!("{}/{}/{}", self.app, self.arch, self.branch)
+            }
+        }
+
+        fn spec(item: &Item) -> Result<Spec, String> {
+            if item.tier != Tier::Regenerable {
+                return Err("Flatpak removal requires the Regenerable tier".into());
+            }
+            let Action::Command { argv, cwd: None } = &item.action else {
+                return Err("Unsupported Flatpak action".into());
+            };
+            let args = argv.iter().map(String::as_str).collect::<Vec<_>>();
+            let [
+                "flatpak",
+                "uninstall",
+                "--user",
+                "--noninteractive",
+                refspec,
+            ] = args.as_slice()
+            else {
+                return Err("This command has no permitted Flatpak removal shape".into());
+            };
+            let parts = refspec.split('/').collect::<Vec<_>>();
+            if parts.len() != 3 || !app_id(parts[0]) || !token(parts[1]) || !token(parts[2]) {
+                return Err("Flatpak reference is not an app/arch/branch triple".into());
+            }
+            let expected = format!("flatpak:uninstall:{}:{}:{}", parts[0], parts[1], parts[2]);
+            if item.id != expected {
+                return Err("Flatpak item id does not match its command".into());
+            }
+            Ok(Spec {
+                app: parts[0].to_owned(),
+                arch: parts[1].to_owned(),
+                branch: parts[2].to_owned(),
+            })
+        }
+
+        struct Target {
+            deploy: PathBuf,
+            commit_dir: PathBuf,
+            base: PathBuf,
+            active: PathBuf,
+            exe: PathBuf,
+        }
+
+        fn trusted_flatpak(root: &Path) -> Result<PathBuf, String> {
+            for base in ["/usr/bin", "/usr/local/bin"] {
+                let path = Path::new(base).join("flatpak");
+                if path.starts_with(root)
+                    || !path.ancestors().all(|p| {
+                        fs::symlink_metadata(p)
+                            .is_ok_and(|m| !m.is_symlink() && m.uid() == 0 && m.mode() & 0o022 == 0)
+                    })
+                {
+                    continue;
+                }
+                let mut magic = [0u8; 4];
+                if path.is_file()
+                    && File::open(&path)
+                        .and_then(|mut f| f.read_exact(&mut magic))
+                        .is_ok()
+                    && &magic == b"\x7fELF"
+                {
+                    return Ok(path);
+                }
+            }
+            Err("No trusted native flatpak executable outside the scan".into())
+        }
+
+        fn validate(item: &Item, root: &Path) -> Result<(Spec, Target), String> {
+            // SAFETY: geteuid takes no arguments and has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            if uid == 0 {
+                return Err("Flatpak removal requires an unprivileged user".into());
+            }
+            let spec = spec(item)?;
+            let home = directories::BaseDirs::new()
+                .ok_or("No user home")?
+                .home_dir()
+                .to_path_buf();
+            if home != root {
+                return Err("Flatpak inventory is only available in a home scan".into());
+            }
+            let base = home
+                .join(".local/share/flatpak/app")
+                .join(&spec.app)
+                .join(&spec.arch)
+                .join(&spec.branch);
+            let deploy = PathBuf::from(
+                item.path
+                    .as_deref()
+                    .ok_or("Flatpak deployment path is missing")?,
+            );
+            let relative = deploy
+                .strip_prefix(&base)
+                .map_err(|_| "Flatpak target is outside its user deployment directory")?;
+            let parts = relative
+                .components()
+                .map(|c| match c {
+                    Component::Normal(s) => s.to_str(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or("Flatpak deployment path is malformed")?;
+            if parts.len() != 2 || parts[1] != "deploy" || !commit(parts[0]) {
+                return Err("Flatpak target is not a deployment marker".into());
+            }
+            let expected = serde_json::json!({
+                "flatpak": {
+                    "ref": spec.refspec(),
+                    "deploy": deploy.to_str().ok_or("Flatpak path is not UTF-8")?
+                }
+            });
+            if item.target.as_ref() != Some(&expected) {
+                return Err("Flatpak target changed or is unsupported".into());
+            }
+            let commit_dir = base.join(parts[0]);
+            let active = fs::read_link(base.join("active"))
+                .map_err(|_| "Flatpak deployment is no longer active")?;
+            if active != Path::new(parts[0]) {
+                return Err("Flatpak active deployment changed".into());
+            }
+            let marker = fs::symlink_metadata(&deploy)
+                .map_err(|_| "Flatpak deployment marker is unavailable")?;
+            if !marker.file_type().is_file() || marker.uid() != uid || marker.mode() & 0o022 != 0 {
+                return Err("Flatpak deployment marker has unverified ownership or type".into());
+            }
+            for dir in [&base, &commit_dir] {
+                let meta = fs::symlink_metadata(dir)
+                    .map_err(|_| "Flatpak deployment directory is unavailable")?;
+                if !meta.is_dir() || meta.file_type().is_symlink() || meta.uid() != uid {
+                    return Err("Flatpak deployment directory ownership changed".into());
+                }
+            }
+            let exe = trusted_flatpak(root)?;
+            Ok((
+                spec,
+                Target {
+                    deploy,
+                    commit_dir,
+                    base,
+                    active,
+                    exe,
+                },
+            ))
+        }
+
+        pub(crate) fn available(item: &Item, root: &Path) -> bool {
+            validate(item, root).is_ok()
+        }
+
+        pub(crate) struct Job {
+            pub(crate) digest: String,
+            exe: PathBuf,
+            home: PathBuf,
+            refspec: String,
+            deploy: PathBuf,
+        }
+
+        pub(crate) fn prepare(
+            item: &Item,
+            root: &Path,
+            cancel: &AtomicBool,
+        ) -> Result<Job, String> {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            let (spec, target) = validate(item, root)?;
+            let exe_identity = smd_platform::fingerprint(&target.exe).map_err(|e| e.to_string())?;
+            let marker = fs::symlink_metadata(&target.deploy).map_err(|e| e.to_string())?;
+            let mut hash = Sha256::new();
+            hash.update(
+                serde_json::to_vec(&(
+                    item,
+                    &target.deploy,
+                    &target.commit_dir,
+                    &target.base,
+                    &target.active,
+                    &target.exe,
+                    &exe_identity,
+                    marker.len(),
+                    marker.mtime(),
+                    marker.mtime_nsec(),
+                    marker.uid(),
+                    marker.mode(),
+                ))
+                .map_err(|e| e.to_string())?,
+            );
+            use std::fmt::Write as _;
+            let mut digest = String::new();
+            for byte in hash.finalize() {
+                write!(digest, "{byte:02x}").expect("write digest");
+            }
+            Ok(Job {
+                digest,
+                exe: target.exe,
+                home: root.to_path_buf(),
+                refspec: spec.refspec(),
+                deploy: target.deploy,
+            })
+        }
+
+        impl Job {
+            pub(crate) fn invoke(&self, cancel: &AtomicBool) -> Result<(), String> {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
+                let mut cmd = Command::new(&self.exe);
+                cmd.env_clear()
+                    .current_dir(&self.home)
+                    .env("HOME", &self.home)
+                    .env("XDG_DATA_HOME", self.home.join(".local/share"))
+                    .env("XDG_CONFIG_HOME", self.home.join(".config"))
+                    .env("XDG_CACHE_HOME", self.home.join(".cache"))
+                    .env("PATH", "/usr/bin:/usr/local/bin:/bin")
+                    .env("LANG", "C")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .args(["uninstall", "--user", "--noninteractive", &self.refspec]);
+                let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+                let deadline = Instant::now() + Duration::from_secs(120);
+                loop {
+                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                        if !status.success() {
+                            return Err(format!("Flatpak uninstall exited with {status}"));
+                        }
+                        break;
+                    }
+                    if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(
+                        "Flatpak uninstall interrupted or timed out. Check the installed app list."
+                            .into(),
+                    );
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                for _ in 0..20 {
+                    match fs::symlink_metadata(&self.deploy) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                        _ => std::thread::sleep(Duration::from_millis(100)),
+                    }
+                }
+                Err("Flatpak exited successfully but the selected deployment still exists".into())
+            }
         }
     }
 }

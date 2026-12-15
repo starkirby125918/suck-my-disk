@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(windows)]
 mod msix;
 mod ownership;
 #[cfg(any(windows, test))]
@@ -461,6 +462,12 @@ fn flatpak_user_apps(ctx: &Context<'_>) -> Vec<Thing> {
     }
     for ((app_id, arch, branch), (deployment, bytes)) in found {
         let refname = format!("{app_id}/{arch}/{branch}");
+        let Some(deploy_file) = ctx.node(&deployment.path.join("deploy")) else {
+            continue;
+        };
+        let Some(deploy_str) = deploy_file.path.to_str().map(str::to_owned) else {
+            continue;
+        };
         let zh = format!(
             "用户级 Flatpak 应用（{refname}）。在终端运行 flatpak uninstall --user --noninteractive {app_id} 卸载；只卸载应用，不删除用户数据。"
         );
@@ -470,12 +477,46 @@ fn flatpak_user_apps(ctx: &Context<'_>) -> Vec<Thing> {
         let mut row = item(
             format!("flatpak:uninstall:{app_id}:{arch}:{branch}"),
             app_id.clone(),
-            deployment,
+            deploy_file,
             ctx.t(&zh, &en),
         );
         row.bytes = bytes;
         row.app = Some(app_id.clone());
         row.restore = Some(format!("flatpak install --user <remote> {app_id}"));
+        let mut candidate = row.clone();
+        candidate.tier = Tier::Regenerable;
+        candidate.action = Action::Command {
+            argv: vec![
+                "flatpak".into(),
+                "uninstall".into(),
+                "--user".into(),
+                "--noninteractive".into(),
+                refname.clone(),
+            ],
+            cwd: None,
+        };
+        candidate.target = Some(serde_json::json!({
+            "flatpak": {"ref": refname, "deploy": deploy_str}
+        }));
+        if crate::tools::available(&candidate, &ctx.index.root) {
+            row = candidate;
+            row.preselected = false;
+            row.estimate_is_lower_bound = true;
+            let zh_action = format!(
+                "可手选永久卸载用户级 Flatpak 应用（{refname}）；只移除该应用安装，保留用户数据与共享 runtime，卸载后无法通过 SMD 还原。"
+            );
+            let en_action = format!(
+                "Optional permanent uninstall of the user-level Flatpak application ({refname}). Only this app installation is removed; user data and shared runtimes are kept, and SMD cannot restore it."
+            );
+            row.reason = ctx.t(&zh_action, &en_action).into();
+            row.warnings.push(
+                ctx.t(
+                    "先关闭该应用；确认后执行 flatpak --user uninstall，无法从回收站恢复",
+                    "Close the app first; flatpak --user uninstall runs after confirmation and cannot be restored from the Trash",
+                )
+                .into(),
+            );
+        }
         let app_root = deployment
             .path
             .parent()
