@@ -21,7 +21,7 @@
 
 ---
 
-**Windows 与 Linux · `0.5.0-beta.2`** — [安装桌面端或独立命令行](port/README.zh-CN.md)。Windows 命令行安装器会把 `smd` 和 `suck-my-disk` 加入用户 PATH，图形版可自选安装目录，启动需管理员权限。Linux 服务器无需桌面即可扫描、预演清理和还原符合条件的项目。用 `smd-gui --demo` 体验合成数据。**确认清理会改动文件，部分记录会永久清除。** 用 `smd update` 检查更新。测试版使用经签名的更新清单，仍有[平台差异](docs/test-parity.zh-CN.md)。发布徽章、下文截图和安装说明对应 macOS。
+**Windows 与 Linux · `0.5.0-beta.2`** — [安装桌面端或独立命令行](port/README.zh-CN.md)。Windows 命令行安装器会把 `smd` 和 `suck-my-disk` 加入用户 PATH，图形版可自选安装目录；当前源码新构建的图形版以普通用户权限启动（公开 Beta2 预发布二进制仍是旧版管理员清单，需重新打包后生效）。Linux 服务器无需桌面即可扫描、预演清理和还原符合条件的项目。用 `smd-gui --demo` 体验合成数据。**确认清理会改动文件，部分记录会永久清除。** 用 `smd update` 检查更新。测试版使用经签名的更新清单，仍有[平台差异](docs/test-parity.zh-CN.md)。发布徽章、下文截图和安装说明对应 macOS。
 
 用 AI 做东西的人，磁盘满得特别快：每个实验都带一份 `node_modules` 和 `.venv`，
 Rust 有 `target`，渲染视频留下成千上万张帧，还有 uv、npm、Homebrew 的缓存，

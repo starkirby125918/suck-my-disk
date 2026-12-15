@@ -1006,16 +1006,23 @@ function projectSample() {
   return data;
 }
 
-test("administrator GUI explains manual exit instead of requesting a process close", async () => {
+test("ordinary-permission Windows GUI can request a verified program exit", async () => {
   const x = await app(command => {
-    assert.equal(command, "scan");
-    return { ...projectSample(), windows: true };
+    if (command === "scan") return { ...projectSample(), windows: true };
+    if (command === "request_close") return true;
+    throw new Error("Unexpected command " + command);
   });
   await x.run("navigate('project')");
-  assert.doesNotMatch(x.content.textContent, /Request program exit/);
-  assert.match(x.content.textContent, /administrator mode/);
-  await x.run("requestExit([...ui.data.items.values()][1])");
+  assert.doesNotMatch(x.content.textContent, /administrator mode/);
+  assert.match(x.content.textContent, /Request program exit/);
+  const box = x.content.find("input").find(b => b.type === "checkbox");
+  const action = x.content.find("button").find(b => b.textContent === "Request program exit");
+  await action.click();
   assert.deepEqual(x.calls.map(c => c.command), ["scan"]);
+  box.checked = true;
+  box.onchange();
+  await action.click();
+  assert.deepEqual(x.calls.map(c => c.command), ["scan", "request_close", "scan"]);
 });
 
 test("program exit uses only a selected report row and never retries cleanup", async () => {

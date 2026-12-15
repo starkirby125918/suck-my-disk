@@ -269,7 +269,7 @@ function openSystem(page) {
 }
 
 function canRequestExit(item) {
-  return !ui.windows && !ui.demo && !readOnly() && ui.page === "project" && ui.data && !ui.data.external &&
+  return !ui.demo && !readOnly() && ui.page === "project" && ui.data && !ui.data.external &&
     ui.data.items.get(item.id) === item && item.restore && Number(item.tier) === 1 &&
     item.path && item.action.delete?.path === item.path && item.id === "art:" + item.path &&
     [".venv", "venv", "node_modules", "target", ".build"].includes(item.path.split(/[\\/]/).at(-1));

@@ -180,8 +180,8 @@ def payload(data, component, version):
     if tuple(map(int, version.split("-")[0].split("."))) >= (0, 4, 0):
         levels = execution_levels(data, offset)
         if component == "gui":
-            require(levels and set(levels) == {("requireAdministrator", "false")},
-                    "GUI must request administrator access with uiAccess=false")
+            require(levels and all(level == "asInvoker" and ui in ("false", None) for level, ui in levels),
+                    "GUI must run as the invoking user without elevation (asInvoker, uiAccess=false)")
         else:
             require(all(level == "asInvoker" and ui in ("false", None) for level, ui in levels),
                     "CLI must not request elevation")

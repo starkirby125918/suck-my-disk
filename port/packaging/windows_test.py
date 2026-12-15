@@ -101,14 +101,16 @@ class RoundTrip(unittest.TestCase):
 
     def test_release_manifest_checks_the_real_resource(self):
         if tuple(map(int, VERSION.split("-")[0].split("."))) < (0, 4, 0):
-            self.skipTest("Legacy GUI builds did not request elevation")
+            self.skipTest("Legacy builds predate the execution-level check")
         gui = (RELEASE / "smd-gui.exe").read_bytes()
-        for old, new in ((b"requireAdministrator", b"denied_Administrator"),
+        self.assertIn(b"asInvoker", gui)
+        self.assertNotIn(b"requireAdministrator", gui)
+        for old, new in ((b"asInvoker", b"asInvokeX"),
                          (b'uiAccess="false"', b'uiAccess="true "')):
             self.assertIn(old, gui)
             self.assertEqual(len(old), len(new))
-            # A decoy string appended outside the resource tree cannot satisfy UAC.
-            with self.assertRaisesRegex(ValueError, "GUI must request"):
+            # A decoy string appended outside the resource tree cannot satisfy the check.
+            with self.assertRaisesRegex(ValueError, "GUI must run as the invoking user"):
                 package.payload(gui.replace(old, new) + old, "gui", VERSION)
 
     def test_command_names_in_clean_shells(self):

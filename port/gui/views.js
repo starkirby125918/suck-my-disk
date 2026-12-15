@@ -284,10 +284,7 @@ function itemView(item, review = false) {
     box.type = "checkbox";
     box.checked = ui.picked.has(item.id);
     box.setAttribute("aria-label", item.label);
-    if (ui.windows && !ui.demo && ui.page === "project" && item.restore) {
-      info.append(hint(L("管理员模式不会关闭占用程序。请保存工作并手动退出相关程序。",
-        "In administrator mode, save your work and close any programs using this folder yourself.")));
-    } else if (canRequestExit(item)) {
+    if (canRequestExit(item)) {
       const control = div("close-program",
         hint(L("仅可请求此目录内可核实的独立程序退出。请先保存工作。退出后不会自动清理。",
           "Only verified executables in this folder can be asked to exit. Save your work first. No cleanup runs automatically.")),

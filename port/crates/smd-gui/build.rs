@@ -26,15 +26,13 @@ fn main() {
         "request_close",
     ]);
     // Tauri 2.8 links its default manifest into every test executable too.
-    // Both need Common Controls v6. Only the actual GUI may request elevation.
+    // Both need Common Controls v6 and both run as the invoking user. The GUI
+    // must not request elevation; privileged operations use system consent.
     let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
     println!("cargo:rerun-if-changed=windows.manifest");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        for (name, level) in [
-            ("desktop", "requireAdministrator"),
-            ("harness", "asInvoker"),
-        ] {
+        for (name, level) in [("desktop", "asInvoker"), ("harness", "asInvoker")] {
             let xml = include_str!("windows.manifest").replace("requireAdministrator", level);
             let resource = dir.join(format!("{name}.rc"));
             let manifest_path = dir.join(format!("{name}.manifest"));
