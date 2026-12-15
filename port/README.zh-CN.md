@@ -131,7 +131,7 @@ Linux 在桌面包目录运行 `./smd-gui --demo`。演示模式的扫描、清�
 - **存储。** 命令行与桌面端共用 `smd.sqlite`，其中包含快照、历史、短期计划、最近目录、还原凭据和操作记录。Linux 使用 `$XDG_STATE_HOME/smd-port` 或 `$HOME/.local/state/smd-port`，Windows 使用 `%LOCALAPPDATA%\smd-port`。普通权限下绝对路径 `SMD_HOME` 可覆盖状态目录。Windows 提权进程拒绝该覆盖，启动前请取消设置。它**不会**限制扫描范围或重定向回收站。建议放在测试树外的私有本地目录。
 - **隐私。** 生成报告时可能读取元数据、部分文件头、应用清单、浏览器配置库和本机活动时间。状态库、日志和 JSON 可能包含路径、标题、恢复指令及使用习惯。分享前请脱敏。备份状态前请关闭两个入口，并保留 SQLite 附属文件。卷锁可位于运行时目录或临时目录。WebView 偏好与缓存单独存储。桌面设置可清除最近扫描快捷入口，文件、报告、历史与还原记录保留。针对项目产物发出退出请求时，程序会核对本机进程身份。Linux 回收与还原为核对内容可能读取整个目标文件或目录。
 - **Linux。** 需要 Linux 5.6+ 上可用的 [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html) 与 `/proc/self/fd`。允许扫描 ext、XFS、Btrfs、F2FS、tmpfs、OverlayFS、FAT、exFAT 和内核 ntfs3。不支持网络共享和 FUSE 根。[回收站](https://specifications.freedesktop.org/trash/latest/)使用同卷的 `$XDG_DATA_HOME/Trash` 或 `$HOME/.local/share/Trash`，其他卷使用经核验的 `.Trash/$uid` 或 `.Trash-$uid`。没有可用回收位置时移动失败。
-- **Windows。** 可扫描本地固定盘或可移动盘，跳过重解析点、离线项及带召回标记的对象。回收仅限有桌面 Shell 的本地固定 NTFS 盘，使用短于 260 个 UTF-16 码元的普通盘符路径。Shell 否决与结果核验已用模拟回调测试。真实还原、禁用回收站和配额上限仍需在隔离 Windows 账号验证。
+- **Windows。** 可扫描本地固定盘或可移动盘，跳过重解析点、离线项及带召回标记的对象。回收仅限有桌面 Shell 的本地固定 NTFS 盘，使用短于 260 个 UTF-16 码元的普通盘符路径。Shell 否决与结果核验已用模拟回调及隔离 Windows 11 VM 验证：回收/还原、禁用回收站和超配额目标都会拒绝且不永久删除。
 - **两端。** 扫描限于所选卷，不跟随链接。跳过 `.ssh`、`.gnupg` 和 `.dsh` 等受保护路径。不安装提权助手。索引内存随条目数量增长。文件系统、原生 Wayland 会话、可移动盘和发行版尚未全部验证。
 
 ## 软件更新
